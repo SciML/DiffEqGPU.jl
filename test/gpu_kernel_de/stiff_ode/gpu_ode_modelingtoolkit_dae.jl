@@ -274,6 +274,51 @@ end
     @test sol.u ≈ SA[2.0f0, 3.0f0] atol = 1.0f-5
 end
 
+@testset "Initialization without unknowns ($T)" for T in (Float32, Float64)
+    # Initial values for both `nx` and the observed `ny` leave no unknown to solve for, only
+    # the equation `ny ~ 2nx` to check.
+    @parameters nk
+    @variables nx(t) ny(t)
+    @mtkcompile null_system = System([D(nx) ~ -nk * nx, ny ~ 2nx], t)
+    null_prob(ny0) = ODEProblem{false, SciMLBase.FullSpecialize}(
+        null_system, [nx => one(T), ny => T(ny0), nk => T(2)], (zero(T), one(T));
+        u0_constructor = static_constructor, p_constructor = static_constructor
+    )
+    prob = null_prob(2)
+    initprob = prob.f.initialization_data.initializeprob
+    @test initprob isa SciMLBase.NonlinearLeastSquaresProblem
+    @test initprob.u0 === nothing
+    @test eltype(prob.u0) === T
+
+    @testset "$(nameof(typeof(alg))), adaptive = $adaptive" for alg in (
+                GPUTsit5(), GPUVern7(), GPURodas5P(),
+            ), adaptive in (true, false)
+        sol = solve(
+            EnsembleProblem(prob, safetycopy = false), alg, EnsembleGPUKernel(backend);
+            trajectories = 2, dt = T(0.01), adaptive, save_everystep = false,
+            abstol = T(1.0e-6), reltol = T(1.0e-6)
+        )
+        @test length(sol.u) == 2
+        for s in sol.u
+            @test SciMLBase.successful_retcode(s)
+            @test s.t[end] == one(T)
+            @test only(s.u[end]) ≈ exp(-T(2)) rtol = 1.0e-4
+        end
+    end
+
+    compatible_prob = DiffEqGPU.make_prob_compatible(prob)
+    compatible_initprob = compatible_prob.f.initialization_data.initializeprob
+    @test eltype(compatible_initprob.f.resid_prototype) === T
+    @test isbitstype(typeof(compatible_prob))
+
+    initialized(prob, tol) = last(
+        DiffEqGPU.gpu_initialization_solve(prob, nothing, tol, tol)
+    )
+    @test initialized(compatible_prob, T(1.0e-6))
+    @test initialized(compatible_prob, zero(T))
+    @test !initialized(DiffEqGPU.make_prob_compatible(null_prob(3)), T(1.0e-6))
+end
+
 # ============================================================================
 # Test 4: Host symbolic setters and trivial initialization
 # ============================================================================

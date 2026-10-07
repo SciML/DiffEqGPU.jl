@@ -206,9 +206,23 @@ end
     return SciMLBase.solve(prob, alg; abstol, reltol)
 end
 
+# With `u0 === nothing` every initialization unknown is already determined, and the remaining
+# equations only have to hold within `abstol`, as in NonlinearSolveBase on the CPU. As there,
+# `resid_prototype` stands in for the state: ModelingToolkit's generated residual cannot be
+# called with `nothing`.
+@inline function solve_null_initialization_problem(prob, alg, abstol)
+    residual = prob.f(prob.f.resid_prototype, prob.p)
+    success = initialization_residual_norm(residual) <= abstol
+    retcode = success ? ReturnCode.Success : ReturnCode.Failure
+    return SciMLBase.build_solution(
+        prob, alg, SVector{0, eltype(residual)}(), residual; retcode
+    )
+end
+
 @inline function solve_initialization_problem(
         prob::SciMLBase.NonlinearLeastSquaresProblem, alg, abstol, reltol
     )
+    prob.u0 === nothing && return solve_null_initialization_problem(prob, alg, abstol)
     nunknowns = length(prob.u0)
     nresiduals = prob.f.resid_prototype === nothing ? nunknowns :
         length(prob.f.resid_prototype)

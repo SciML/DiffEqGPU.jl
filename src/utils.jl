@@ -86,6 +86,12 @@ function _initialized_problem_compatible(prob)
     else
         compatible_initprob, nothing
     end
+    # Without unknowns, ModelingToolkit has no state to take the element type from and leaves
+    # a Float64 prototype, which devices without Float64 cannot hold.
+    if compatible_initprob.u0 === nothing && compatible_initprob.f.resid_prototype !== nothing
+        resid_prototype = map(eltype(prob.u0), compatible_initprob.f.resid_prototype)
+        compatible_initprob = @set compatible_initprob.f.resid_prototype = resid_prototype
+    end
     compatible_initdata = SciMLBase.OverrideInitData(
         compatible_initprob, nothing, initprobmap, initprobpmap,
         metadata, Val(false)
