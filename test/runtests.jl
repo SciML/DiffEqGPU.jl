@@ -133,6 +133,9 @@ if GROUP in SUPPORTS_DOUBLE_PRECISION
 end
 
 if GROUP == "CPU"
+    @time @safetestset "GPURodas3 adaptive stepping and interpolation" begin
+        include("gpu_kernel_de/stiff_ode/rodas3_adaptive_interpolation.jl")
+    end
     @time @safetestset "Public generic interfaces" begin
         include("public_interface.jl")
     end
