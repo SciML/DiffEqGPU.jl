@@ -78,13 +78,19 @@ function _init_time_matrix!(ts, t0)
 end
 _init_time_matrix!(ts::Array, t0) = fill!(ts, t0)
 
-function vectorized_solve(
-        probs, prob::ODEProblem, alg;
+function vectorized_solve(probs, prob::ODEProblem, alg; kwargs...)
+    return _vectorized_solve(probs, prob, alg, Val(false); kwargs...)
+end
+
+_fixed_rodas(alg) = alg isa Union{GPURodas3, GPURodas4, GPURodas42}
+
+function _vectorized_solve(
+        probs, prob::ODEProblem, alg, ::Val{track};
         dt, saveat = nothing,
         save_everystep = true,
         debug = false, callback = CallbackSet(nothing), tstops = nothing,
         kwargs...
-    )
+    ) where {track}
     backend = get_backend(probs)
     backend = maybe_prefer_blocks(backend)
 
@@ -94,10 +100,17 @@ function vectorized_solve(
 
     if saveat === nothing
         if save_everystep
-            timeseries = prob.tspan[1]:dt:prob.tspan[2]
-            len = length(timeseries)
-            if tstops !== nothing
-                len += length(tstops) - count(x -> x in tstops, timeseries)
+            if _fixed_rodas(alg)
+                len = ceil(Int, (prob.tspan[2] - prob.tspan[1]) / dt) + 1
+                len += tstops === nothing ? 0 : length(tstops)
+                # Reserve room for clipped steps from continuous events.
+                !isempty(callback.continuous_callbacks) && (len += len - 1)
+            else
+                timeseries = prob.tspan[1]:dt:prob.tspan[2]
+                len = length(timeseries)
+                if tstops !== nothing
+                    len += length(tstops) - count(x -> x in tstops, timeseries)
+                end
             end
         else
             len = 2
@@ -127,6 +140,7 @@ function vectorized_solve(
     end
 
     tstops = adapt(backend, tstops)
+    status = track ? allocate(backend, Tuple{ReturnCode.T, Int}, length(probs)) : nothing
 
     if backend isa CPU
         @warn "Running the kernel on CPU"
@@ -134,11 +148,11 @@ function vectorized_solve(
 
     ode_solve_kernel(backend)(
         probs, alg, us, ts, _pack_kernel_scalar(backend, dt), callback, tstops,
-        saveat_converted, Val(save_everystep);
+        saveat_converted, Val(save_everystep), status;
         ndrange = length(probs)
     )
 
-    return ts, us
+    return track ? (ts, us, status) : (ts, us)
 end
 
 # SDEProblems over GPU cannot support u0 as a Number type, because GPU kernels compiled only through u0 being StaticArrays
@@ -265,14 +279,18 @@ ts, us = DiffEqGPU.vectorized_asolve(
 """
 function vectorized_asolve end
 
-function vectorized_asolve(
-        probs, prob::ODEProblem, alg;
+function vectorized_asolve(probs, prob::ODEProblem, alg; kwargs...)
+    return _vectorized_asolve(probs, prob, alg, Val(false); kwargs...)
+end
+
+function _vectorized_asolve(
+        probs, prob::ODEProblem, alg, ::Val{track};
         dt = 0.1f0, saveat = nothing,
         save_everystep = false,
         abstol = 1.0f-6, reltol = 1.0f-3,
         debug = false, callback = CallbackSet(nothing), tstops = nothing,
         kwargs...
-    )
+    ) where {track}
 
     backend = get_backend(probs)
     backend = maybe_prefer_blocks(backend)
@@ -341,6 +359,7 @@ function vectorized_asolve(
     us = adapt(backend, us)
     ts = adapt(backend, ts)
     tstops = adapt(backend, tstops)
+    status = track ? allocate(backend, Tuple{ReturnCode.T, Int}, length(probs)) : nothing
 
     if saveat_converted !== nothing
         saveat_converted = adapt(backend, saveat_converted)
@@ -352,11 +371,11 @@ function vectorized_asolve(
     ode_asolve_kernel(backend)(
         probs, alg, us, ts, _pack_kernel_scalar(backend, dt), callback, tstops,
         _pack_kernel_scalar(backend, abstol), _pack_kernel_scalar(backend, reltol),
-        saveat_converted, Val(save_everystep);
+        saveat_converted, Val(save_everystep), status;
         ndrange = length(probs)
     )
 
-    return ts, us
+    return track ? (ts, us, status) : (ts, us)
 end
 
 function vectorized_asolve(

@@ -58,12 +58,18 @@ end
 @inline function _clip_rodas_trial(t, dt, stop)
     remaining = stop - t
     tnext = t + dt
-    if remaining > zero(remaining) && (dt >= remaining || tnext >= stop)
+    if dt >= remaining || tnext >= stop
         return remaining, stop
     end
-    (dt < oftype(dt, 1.0f-14) || tnext <= t) && error("dt<dtmin")
     return dt, tnext
 end
+
+@inline function _usable_rodas_trial(t, dt, tnext, stop)
+    return isfinite(dt) && tnext > t && dt > zero(dt) &&
+        dt >= min(oftype(dt, 1.0f-14), stop - t)
+end
+
+@inline _rodas_trial_rhs(f, u, p, t) = all(isfinite, u) ? f(u, p, t) : u
 
 @inline _interpolation_dt(integ) = integ.dt
 @inline _interpolation_dt(integ::Union{GPURodas3I, GPURodas4I}) = integ.dtstep
@@ -76,7 +82,7 @@ end
             T,
         }, ts,
         us,
-        force = false
+        force = false, save_until = integrator.t
     ) where {AlgType <: GPUODEAlgorithm, IIP, S, T}
     saved, savedexactly = false, false
 
@@ -84,6 +90,10 @@ end
     save_everystep = integrator.save_everystep
 
     if saveat === nothing && save_everystep
+        if integrator isa Union{GPURodas3I, GPURodas4I} && integrator.step_idx > length(ts)
+            integrator.retcode = ReturnCode.MaxIters
+            return false, false
+        end
         saved = true
         savedexactly = true
         @inbounds us[integrator.step_idx] = integrator.u
@@ -93,7 +103,7 @@ end
         saved = true
         savedexactly = true
         dt = _interpolation_dt(integrator)
-        while integrator.cur_t <= length(saveat) && saveat[integrator.cur_t] <= integrator.t
+        while integrator.cur_t <= length(saveat) && saveat[integrator.cur_t] <= save_until
             savet = saveat[integrator.cur_t]
             Θ = (savet - integrator.tprev) / dt
             @inbounds us[integrator.cur_t] = _ode_interpolant(
@@ -258,9 +268,10 @@ end
         error("Current interpolant only works between tprev and t")
     elseif t != integrator.t
         integrator.u = integrator(t)
-        integrator.step_idx -= Int(round((integrator.t - t) / integrator.dt))
+        if !(integrator isa Union{GPURodas3I, GPURodas4I})
+            integrator.step_idx -= Int(round((integrator.t - t) / integrator.dt))
+        end
         integrator.t = t
-        #integrator.dt = integrator.t - integrator.tprev
     end
 end
 @inline function DiffEqBase.change_t_via_interpolation!(
@@ -294,6 +305,9 @@ end
         cb_time, prev_sign, event_idx, ts,
         us
     ) where {AlgType <: GPUODEAlgorithm, IIP, S, T}
+    if integrator.saveat !== nothing
+        savevalues!(integrator, ts, us, false, cb_time)
+    end
     DiffEqBase.change_t_via_interpolation!(integrator, cb_time)
 
     # The new absolute-time callback handling can leave dtnew ≈ 0 when
@@ -307,9 +321,9 @@ end
         )
     end
 
-    # handle saveat
-    _, savedexactly = savevalues!(integrator, ts, us)
-    saved_in_cb = true
+    if integrator.saveat === nothing
+        savevalues!(integrator, ts, us)
+    end
 
     integrator.u_modified = true
 
@@ -327,7 +341,7 @@ end
         end
     end
 
-    return true, saved_in_cb
+    return true, true
 end
 
 @inline function handle_callbacks!(
@@ -373,14 +387,14 @@ end
     end
     if !(discrete_callbacks isa Tuple{})
         discrete_modified,
-            saved_in_cb = apply_discrete_callback!(
+            saved_in_discrete_cb = apply_discrete_callback!(
             integrator, ts, us,
             discrete_callbacks...
         )
-        return discrete_modified, saved_in_cb
+        return continuous_modified || discrete_modified, saved_in_cb || saved_in_discrete_cb
     end
 
-    return false, saved_in_cb
+    return continuous_modified, saved_in_cb
 end
 
 @inline function gpu_find_root(f, tup, rootfind)
