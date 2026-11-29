@@ -445,7 +445,7 @@ function batch_solve_up_kernel(
     probs = _kernel_transfer(dev, adapted_probs)
 
     status = nothing
-    if adaptive && (_fixed_rodas(alg) || alg isa GPURodas5P)
+    if adaptive && _adaptive_rodas(alg)
         ts, us, status = _vectorized_asolve(
             probs, ensembleprob.prob, alg, Val(true);
             kwargs..., callback = _callback

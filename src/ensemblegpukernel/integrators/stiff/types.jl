@@ -192,6 +192,8 @@ mutable struct GPURodas4Integrator{IIP, S, T, ST, P, F, TS, CB, TabType, AlgType
     t0::T                 # initial time, only for reinit
     dt::T                 # step size
     dtstep::T             # length of the last step
+    grid_origin::T
+    grid_index::Int
     tdir::T
     p::P                  # parameter container
     u_modified::Bool
@@ -239,6 +241,7 @@ const GPURodas4I = GPURodas4Integrator
         t0,
         dt,
         dt,
+        t0, 0,
         sign(dt), p,
         true,
         tstops, 1,
@@ -394,6 +397,7 @@ end
         t0,
         dt,
         dt,
+        t0, 0,
         sign(dt), p,
         true,
         tstops, 1,
@@ -485,6 +489,8 @@ mutable struct GPURodas3Integrator{IIP, S, T, ST, P, F, TS, CB, TabType, AlgType
     t0::T
     dt::T
     dtstep::T
+    grid_origin::T
+    grid_index::Int
     tdir::T
     p::P
     u_modified::Bool
@@ -532,6 +538,7 @@ const GPURodas3I = GPURodas3Integrator
         t0,
         dt,
         dt,
+        t0, 0,
         sign(dt), p,
         true,
         tstops, 1,

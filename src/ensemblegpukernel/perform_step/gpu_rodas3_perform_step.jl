@@ -7,9 +7,11 @@
     @unpack a21, a31, a32, a41, a42, a43, C21, C31, C32, C41, C42, C43,
         γ, c2, d1, d2, d3, d4 = integ.tab
 
-    _advance_tstops!(integ)
-    stop = oftype(t, _next_stop(integ, tf))
-    dt, tnext = _clip_rodas_trial(t, integ.dt, stop)
+    dt, tnext, stop = _fixed_rodas_trial(integ, tf)
+    if tnext <= t
+        integ.retcode = ReturnCode.DtLessThanMin
+        return false
+    end
     integ.tprev = t
     integ.t = tnext
     integ.dtstep = dt
@@ -62,7 +64,7 @@
     end
 
     _, saved_in_cb = handle_callbacks!(integ, ts, us)
-    _advance_tstops!(integ)
+    _finish_fixed_rodas_step!(integ, tnext, stop)
 
     return saved_in_cb
 end

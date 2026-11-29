@@ -64,6 +64,35 @@ end
     return dt, tnext
 end
 
+@inline _fixed_rodas_grid_time(origin, dt, index) = fma(oftype(dt, index), dt, origin)
+
+@inline function _fixed_rodas_trial(integ, tf)
+    _advance_tstops!(integ)
+    t = integ.t
+    stop = oftype(t, _next_stop(integ, tf))
+    dt = integ.dt
+    grid_next = _fixed_rodas_grid_time(integ.grid_origin, dt, integ.grid_index + 1)
+    tnext = t + dt
+    # Use the integer grid to decide when to land, even if repeated addition drifts.
+    if grid_next >= stop
+        return (tnext == stop ? dt : stop - t), stop, stop
+    elseif tnext >= stop || tnext <= t
+        return grid_next - t, grid_next, stop
+    end
+    return dt, tnext, stop
+end
+
+@inline function _finish_fixed_rodas_step!(integ, tnext, stop)
+    if integ.t != tnext || tnext == stop
+        integ.grid_origin = integ.t
+        integ.grid_index = 0
+    else
+        integ.grid_index += 1
+    end
+    _advance_tstops!(integ)
+    return nothing
+end
+
 @inline function _usable_rodas_trial(t, dt, tnext, stop)
     return isfinite(dt) && tnext > t && dt > zero(dt) &&
         dt >= min(oftype(dt, 1.0f-14), stop - t)

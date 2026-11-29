@@ -60,7 +60,8 @@ end
         integ.step_idx += 1
         while integ.t < tspan[2] && integ.retcode == ReturnCode.Default
             saved_in_cb = _fixed_ode_step!(integ, ts, us, tspan[2])
-            !saved_in_cb && integ.retcode != ReturnCode.MaxIters && savevalues!(integ, ts, us)
+            !saved_in_cb && integ.retcode != ReturnCode.MaxIters &&
+                integ.retcode != ReturnCode.DtLessThanMin && savevalues!(integ, ts, us)
         end
         if saveat === nothing && !save_everystep
             @inbounds us[2] = integ.u
