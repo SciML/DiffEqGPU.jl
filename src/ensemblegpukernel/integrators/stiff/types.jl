@@ -191,6 +191,7 @@ mutable struct GPURodas4Integrator{IIP, S, T, ST, P, F, TS, CB, TabType, AlgType
     t::T                  # current time
     t0::T                 # initial time, only for reinit
     dt::T                 # step size
+    dtstep::T             # length of the last step
     tdir::T
     p::P                  # parameter container
     u_modified::Bool
@@ -236,6 +237,7 @@ const GPURodas4I = GPURodas4Integrator
         copy(u0), t0,
         t0,
         t0,
+        dt,
         dt,
         sign(dt), p,
         true,
@@ -391,6 +393,7 @@ end
         t0,
         t0,
         dt,
+        dt,
         sign(dt), p,
         true,
         tstops, 1,
@@ -481,6 +484,7 @@ mutable struct GPURodas3Integrator{IIP, S, T, ST, P, F, TS, CB, TabType, AlgType
     t::T
     t0::T
     dt::T
+    dtstep::T
     tdir::T
     p::P
     u_modified::Bool
@@ -526,6 +530,7 @@ const GPURodas3I = GPURodas3Integrator
         copy(u0), t0,
         t0,
         t0,
+        dt,
         dt,
         sign(dt), p,
         true,
@@ -1228,8 +1233,9 @@ end
 
 # GPURodas3Integrator
 @inline function (integrator::GPURodas3I)(t)
-    Θ = (t - integrator.tprev) / integrator.dt
-    return _ode_interpolant(Θ, integrator.dt, integrator.uprev, integrator)
+    dt = integrator.dtstep
+    Θ = (t - integrator.tprev) / dt
+    return _ode_interpolant(Θ, dt, integrator.uprev, integrator)
 end
 
 @inline function DiffEqBase.u_modified!(integrator::GPURodas3I, bool::Bool)
@@ -1248,8 +1254,9 @@ end
 
 # GPURodas4Integrator
 @inline function (integrator::GPURodas4I)(t)
-    Θ = (t - integrator.tprev) / integrator.dt
-    return _ode_interpolant(Θ, integrator.dt, integrator.uprev, integrator)
+    dt = integrator.dtstep
+    Θ = (t - integrator.tprev) / dt
+    return _ode_interpolant(Θ, dt, integrator.uprev, integrator)
 end
 
 @inline function DiffEqBase.u_modified!(integrator::GPURodas4I, bool::Bool)

@@ -23,6 +23,7 @@
         ##Advance the integrator
         integ.t += dt
     end
+    integ.dtstep = dt
 
     if integ.u_modified
         k1 = f(uprev, p, t)
@@ -122,10 +123,12 @@ end
         T
     )
 
-    dt = integ.dtnew
     t = integ.t
     p = integ.p
     tf = integ.tf
+    _advance_tstops!(integ)
+    stop = oftype(t, _next_stop(integ, tf))
+    dt = integ.dtnew
 
     tmp = integ.tmp
     f = integ.f
@@ -158,7 +161,7 @@ end
     EEst = convert(T, Inf)
 
     while EEst > convert(T, 1.0)
-        dt < convert(T, 1.0f-14) && error("dt<dtmin")
+        dt, tnext = _clip_rodas_trial(t, dt, stop)
 
         # Precalculations
         dtC21 = C21 / dt
@@ -210,13 +213,13 @@ end
         linsolve_tmp = du + dtd4 * dT + mass_matrix * (dtC41 * k1 + dtC42 * k2 + dtC43 * k3)
         k4 = linear_solve(W, -linsolve_tmp)
         u = uprev + a51 * k1 + a52 * k2 + a53 * k3 + a54 * k4
-        du = f(u, p, t + dt)
+        du = f(u, p, tnext)
 
         # Step 5
         linsolve_tmp = du + mass_matrix * (dtC52 * k2 + dtC54 * k4 + dtC51 * k1 + dtC53 * k3)
         k5 = linear_solve(W, -linsolve_tmp)
         u = u + k5
-        du = f(u, p, t + dt)
+        du = f(u, p, tnext)
 
         # Step 6
         linsolve_tmp = du + mass_matrix * (dtC61 * k1 + dtC62 * k2 + dtC65 * k5 + dtC64 * k4 + dtC63 * k3)
@@ -238,7 +241,6 @@ end
         else # EEst <= 1
             q = max(inv(qmax), min(inv(qmin), q / gamma))
             qold = max(EEst, qoldinit)
-            dtnew = dt / q #dtnew
 
             @inbounds begin # Necessary for interpolation
                 @unpack h21, h22, h23, h24, h25, h31, h32, h33, h34, h35 = integ.tab
@@ -247,28 +249,17 @@ end
             end
 
             integ.dt = dt
+            integ.dtnew = dt / q
             integ.qold = qold
             integ.tprev = t
+            integ.t = tnext
             integ.u = u
-
-            if _tstop_in_step(integ, tf, T)
-                integ.t = integ.tstops[integ.tstops_idx]
-                if abs(integ.t - (t + dt)) > eps(integ.t)
-                    integ.u = integ(integ.t)
-                end
-                dt = integ.t - integ.tprev
-                integ.tstops_idx += 1
-            elseif (tf - t - dt) < convert(T, 1.0f-14)
-                integ.t = tf
-            else
-                ##Advance the integrator
-                integ.t += dt
-            end
-            integ.dtnew = min(abs(dtnew), abs(_next_stop(integ, tf) - integ.t))
         end
     end
 
     _, saved_in_cb = handle_callbacks!(integ, ts, us)
+    _advance_tstops!(integ)
+    integ.dtnew = min(integ.dtnew, oftype(t, _next_stop(integ, tf)) - integ.t)
 
     return saved_in_cb
 end

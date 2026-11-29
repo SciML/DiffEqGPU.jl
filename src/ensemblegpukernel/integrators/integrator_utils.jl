@@ -44,6 +44,30 @@ end
     return tf
 end
 
+@inline function _advance_tstops!(integ)
+    tstops = integ.tstops
+    if tstops !== nothing
+        t = integ.t
+        while integ.tstops_idx <= length(tstops) && oftype(t, @inbounds(tstops[integ.tstops_idx])) <= t
+            integ.tstops_idx += 1
+        end
+    end
+    return nothing
+end
+
+@inline function _clip_rodas_trial(t, dt, stop)
+    remaining = stop - t
+    tnext = t + dt
+    if remaining > zero(remaining) && (dt >= remaining || tnext >= stop)
+        return remaining, stop
+    end
+    (dt < oftype(dt, 1.0f-14) || tnext <= t) && error("dt<dtmin")
+    return dt, tnext
+end
+
+@inline _interpolation_dt(integ) = integ.dt
+@inline _interpolation_dt(integ::Union{GPURodas3I, GPURodas4I}) = integ.dtstep
+
 @inline function savevalues!(
         integrator::SciMLBase.AbstractODEIntegrator{
             AlgType,
@@ -68,11 +92,12 @@ end
     elseif saveat !== nothing
         saved = true
         savedexactly = true
+        dt = _interpolation_dt(integrator)
         while integrator.cur_t <= length(saveat) && saveat[integrator.cur_t] <= integrator.t
             savet = saveat[integrator.cur_t]
-            Θ = (savet - integrator.tprev) / integrator.dt
+            Θ = (savet - integrator.tprev) / dt
             @inbounds us[integrator.cur_t] = _ode_interpolant(
-                Θ, integrator.dt,
+                Θ, dt,
                 integrator.uprev, integrator
             )
             @inbounds ts[integrator.cur_t] = savet
@@ -441,7 +466,7 @@ end
         # If there was a previous event, nudge tprev on the right
         # side of the root (if necessary) to avoid repeat detection
         if abs(bottom_condition - integrator.last_event_error) <= callback.abstol
-            bottom_t = integrator.tprev + integrator.dt * callback.repeat_nudge
+            bottom_t = integrator.tprev + _interpolation_dt(integrator) * callback.repeat_nudge
             bottom_condition = DiffEqBase.get_condition(integrator, callback, bottom_t)
         end
     end
