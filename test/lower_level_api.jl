@@ -1,4 +1,5 @@
 using DiffEqGPU, StaticArrays, Adapt, OrdinaryDiffEq
+using Test
 
 include("utils.jl")
 
@@ -86,3 +87,18 @@ end
     batch, true, dt = 0.001f0,
     save_everystep = false, dense = false
 )
+
+@testset "Analytic Rodas states through the lower-level API" begin
+    rhs(u, p, t) = SA[1.0f0, -2.0f0]
+    initial = SA[0.0f0, 1.0f0]
+    ode = ODEProblem(rhs, initial, (0.0f0, 0.5f0))
+    compatible = DiffEqGPU.make_prob_compatible(ode)
+    inputs = adapt(backend, [compatible, compatible])
+    save_times = [0.125f0, 0.25f0, 0.5f0]
+    expected = [initial + t * SA[1.0f0, -2.0f0] for t in save_times]
+    for alg in (GPURodas3(), GPURodas42()), solver in (DiffEqGPU.vectorized_solve, DiffEqGPU.vectorized_asolve)
+        ts, us = solver(inputs, ode, alg; dt = 0.5f0, tstops = [0.25f0], saveat = save_times)
+        @test Array(ts) == hcat(save_times, save_times)
+        @test Array(us) ≈ hcat(expected, expected) atol = 1.0f-5 rtol = 0
+    end
+end
