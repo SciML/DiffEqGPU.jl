@@ -135,6 +135,9 @@ GPURodas3()
 
 A specialized implementation of the `Rodas3` method specifically for kernel
 generation with EnsembleGPUKernel.
+
+Off-grid interpolation requires a nonsingular mass matrix. For fixed-step solves
+with a singular mass matrix, include the final time in `tstops` to land on it directly.
 """
 struct GPURodas3{AD} <: GPUODEImplicitAlgorithm{AD} end
 

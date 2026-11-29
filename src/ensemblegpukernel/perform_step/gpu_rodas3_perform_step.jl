@@ -1,4 +1,4 @@
-@inline function step!(integ::GPURodas3I{false, S, T}, ts, us) where {T, S}
+@muladd @inline function step!(integ::GPURodas3I{false, S, T}, ts, us) where {T, S}
     dt = integ.dt
     t = integ.t
     p = integ.p
@@ -71,7 +71,7 @@
     return saved_in_cb
 end
 
-@inline function step!(integ::GPUARodas3I{false, S, T}, ts, us) where {T, S}
+@muladd @inline function step!(integ::GPUARodas3I{false, S, T}, ts, us) where {T, S}
     beta1, beta2, qmax, qmin, gamma, qoldinit,
         _ = build_adaptive_controller_cache(
         integ.alg,
@@ -141,7 +141,7 @@ end
         k4 = linear_solve(W, -linsolve_tmp)
         u = u + k4
 
-        tmp = (2 * k1 + k3) ./ (abstol .+ max.(abs.(uprev), abs.(u)) * reltol)
+        tmp = k4 ./ (abstol .+ max.(abs.(uprev), abs.(u)) * reltol)
         EEst = DiffEqBase.ODE_DEFAULT_NORM(tmp, t)
 
         if iszero(EEst)

@@ -72,11 +72,12 @@ end
         monteprob, GPURodas3(), EnsembleGPUKernel(backend),
         trajectories = 2,
         dt = 0.001f0,
-        adaptive = false
+        adaptive = false,
+        tstops = [tspan[end]]
     )
     @test length(sol.u) == 2
-    @test !any(isnan, sol.u[1][end])
-    @test abs(sol.u[1][end][1] + sol.u[1][end][2] - 1.0f0) < 0.01f0
+    @test !any(isnan, sol.u[1].u[end])
+    @test abs(sol.u[1].u[end][1] + sol.u[1].u[end][2] - 1.0f0) < 0.01f0
 end
 
 @testset "GPURodas4 DAE" begin
@@ -99,8 +100,8 @@ end
         adaptive = false
     )
     @test length(sol.u) == 2
-    @test !any(isnan, sol.u[1][end])
-    @test abs(sol.u[1][end][1] + sol.u[1][end][2] - 1.0f0) < 0.01f0
+    @test !any(isnan, sol.u[1].u[end])
+    @test abs(sol.u[1].u[end][1] + sol.u[1].u[end][2] - 1.0f0) < 0.01f0
 end
 
 @testset "GPURodas5P DAE" begin
