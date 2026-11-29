@@ -1,4 +1,4 @@
-# EnsembleGPUKernel
+# [EnsembleGPUKernel](@id ensemblegpukernel)
 
 ## [API](@id egk_doc)
 
@@ -10,6 +10,7 @@ EnsembleGPUKernel
 
 ```@docs
 GPUTsit5
+GPUTsit5IController
 GPUVern7
 GPUVern9
 GPUEM
@@ -23,10 +24,20 @@ GPUKvaerno3
 GPUKvaerno5
 ```
 
-## Lower Level API
+### Adaptive controllers and benchmark comparisons
 
-```@docs
-DiffEqGPU.vectorized_solve
-DiffEqGPU.vectorized_asolve
-DiffEqGPU.vectorized_map_solve
-```
+The adaptive `GPUTsit5` implementation uses a PI controller. Keep this controller
+for general use. A pure I controller responds only to the current error estimate
+and generally provides less stable step-size control, so it is not recommended as
+a general replacement for the PI controller.
+
+On simple nonstiff benchmarks such as Lorenz, an I-controlled Tsit5 implementation
+can appear faster at the same `abstol` and `reltol`, partly because it delivers lower
+achieved accuracy. Equal tolerances do not imply equal accuracy. Compare execution
+time at matched achieved error, and account for rejected steps, before concluding
+that one controller is more efficient.
+
+Changing the controller preserves the Tsit5 Runge–Kutta tableau but changes step
+selection and tolerance behavior. Any I-controlled variant should remain an
+explicit alternative, preserving the existing `GPUTsit5` behavior.
+`GPUTsit5IController()` provides this opt-in I-controller variant.

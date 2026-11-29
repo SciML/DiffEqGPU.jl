@@ -46,7 +46,7 @@ Then set up the calls to work with distributed processes:
     tspan = (0.0f0, 100.0f0)
     p = [10.0f0, 28.0f0, 8 / 3.0f0]
     Random.seed!(1)
-    function prob_func_distributed(prob, i, repeat)
+    function prob_func_distributed(prob, ctx)
         remake(prob, p = rand(3) .* p)
     end
 end
@@ -60,9 +60,11 @@ Let's solve 40,000 trajectories, batching 10,000 trajectories at a time:
 prob = ODEProblem(lorenz_distributed, u0, tspan, p)
 monteprob = EnsembleProblem(prob, prob_func = prob_func_distributed)
 
-@time sol2 = solve(monteprob, Tsit5(), EnsembleGPUArray(CUDA.CUDABackend()),
+@time sol2 = solve(
+    monteprob, Tsit5(), EnsembleGPUArray(CUDA.CUDABackend()),
     trajectories = 40_000,
-    batch_size = 10_000, saveat = 1.0f0)
+    batch_size = 10_000, saveat = 1.0f0
+)
 ```
 
 This will `pmap` over the batches, and thus if you have 4 processes each with
@@ -94,8 +96,8 @@ addprocs(2)
     p = [10.0f0, 28.0f0, 8 / 3.0f0]
     Random.seed!(1)
     pre_p_distributed = [rand(Float32, 3) for i in 1:100_000]
-    function prob_func_distributed(prob, i, repeat)
-        remake(prob, p = pre_p_distributed[i] .* p)
+    function prob_func_distributed(prob, ctx)
+        remake(prob, p = pre_p_distributed[ctx.sim_id] .* p)
     end
 end
 
@@ -114,7 +116,9 @@ CUDA.allowscalar(false)
 prob = ODEProblem(lorenz_distributed, u0, tspan, p)
 monteprob = EnsembleProblem(prob, prob_func = prob_func_distributed)
 
-@time sol = solve(monteprob, Tsit5(), EnsembleGPUArray(CUDA.CUDABackend()),
+@time sol = solve(
+    monteprob, Tsit5(), EnsembleGPUArray(CUDA.CUDABackend()),
     trajectories = 100_000,
-    batch_size = 50_000, saveat = 1.0f0)
+    batch_size = 50_000, saveat = 1.0f0
+)
 ```

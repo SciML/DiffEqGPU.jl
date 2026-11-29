@@ -19,13 +19,36 @@ const GROUP = get(ENV, "GROUP", "CUDA")
 
 using SafeTestsets, Test
 
+if GROUP == "Enzyme"
+    @time @safetestset "Enzyme ensemble gradients" begin
+        include("enzyme_environment.jl")
+    end
+    exit()
+end
+
 if GROUP == "QA"
     import Pkg
     Pkg.activate(joinpath(@__DIR__, "qa"))
     Pkg.develop(Pkg.PackageSpec(path = dirname(@__DIR__)))
     Pkg.instantiate()
+    @time @safetestset "Quality Assurance" begin
+        include("qa/qa.jl")
+    end
     @time @safetestset "JET static analysis" begin
         include("jet_tests.jl")
+    end
+    exit()
+end
+
+if GROUP in ("CPU", "JLArrays", "CUDA", "AMDGPU")
+    @time @safetestset "EnsembleGPUArray batched LU" begin
+        include("ensemblegpuarray_lufact.jl")
+    end
+end
+
+if GROUP == "CPU" || GROUP in SUPPORTS_LUFACT
+    @time @safetestset "EnsembleGPUArray implicit methods" begin
+        include("ensemblegpuarray_implicit_jac.jl")
     end
 end
 
@@ -35,13 +58,17 @@ end
 @time @safetestset "GPU Kernelized DAE Mass Matrix" begin
     include("gpu_kernel_de/stiff_ode/gpu_ode_modelingtoolkit_dae.jl")
 end
-@time @testset "GPU Kernelized Non Stiff ODE Regression" begin
+@time @safetestset "GPU Kernelized Non Stiff ODE Regression" begin
     include("gpu_kernel_de/gpu_ode_regression.jl")
+end
+@time @safetestset "Tsit5 accuracy" begin
+    include("gpu_kernel_de/tsit5_accuracy.jl")
+    include("gpu_kernel_de/tsit5_i_controller.jl")
 end
 @time @safetestset "GPU Kernelized Non Stiff ODE DiscreteCallback" begin
     include("gpu_kernel_de/gpu_ode_discrete_callbacks.jl")
 end
-@time @testset "GPU Kernelized Stiff ODE Regression" begin
+@time @safetestset "GPU Kernelized Stiff ODE Regression" begin
     include("gpu_kernel_de/stiff_ode/gpu_ode_regression.jl")
 end
 @time @safetestset "GPU Kernelized Stiff ODE DiscreteCallback" begin
@@ -82,11 +109,14 @@ if GROUP in SUPPORTS_DOUBLE_PRECISION
     @time @safetestset "EnsembleGPUArray Input Types" begin
         include("ensemblegpuarray_inputtypes.jl")
     end
+    @time @safetestset "EnsembleGPUArray scalar batch parameters" begin
+        include("ensemblegpuarray_scalar_batch.jl")
+    end
     @time @safetestset "Reduction" begin
         include("reduction.jl")
     end
 
-    @time @testset "Lower level API" begin
+    @time @safetestset "Lower level API" begin
         include("lower_level_api.jl")
     end
 
@@ -102,28 +132,60 @@ if GROUP in SUPPORTS_DOUBLE_PRECISION
     =#
 end
 
+if GROUP == "CPU"
+    @time @safetestset "Public generic interfaces" begin
+        include("public_interface.jl")
+    end
+    @time @safetestset "EnsembleGPUArray host concatenation" begin
+        include("ensemblegpuarray_hcat.jl")
+    end
+    @time @safetestset "EnsembleGPUArray scalar batch parameters" begin
+        include("ensemblegpuarray_scalar_batch.jl")
+    end
+    @time @safetestset "Kernel ensemble host storage" begin
+        include("gpu_kernel_de/host_fastpath.jl")
+    end
+    @time @safetestset "Adaptive endpoint termination" begin
+        include("gpu_kernel_de/adaptive_endpoint.jl")
+    end
+    @time @safetestset "Allocation Tests" begin
+        include("alloc_tests.jl")
+    end
+end
+
+if GROUP == "JLArrays"
+    @time @safetestset "GPU callback event detection" begin
+        include("callback_event_detection.jl")
+    end
+end
+
+if GROUP in ("CUDA", "JLArrays")
+    @time @safetestset "Kernel problem adaptation" begin
+        include("gpu_kernel_de/problem_adaptation.jl")
+    end
+end
+
 if GROUP == "CUDA"
     @testset "Callbacks" begin
         # Causes dynamic function invocation
-        @time @testset "GPU Kernelized Non Stiff ODE ContinuousCallback" begin
+        @time @safetestset "GPU Kernelized Non Stiff ODE ContinuousCallback" begin
             include("gpu_kernel_de/gpu_ode_continuous_callbacks.jl")
         end
-        @time @testset "GPU Kernelized Stiff ODE ContinuousCallback" begin
+        @time @safetestset "GPU Kernelized Stiff ODE ContinuousCallback" begin
             include("gpu_kernel_de/stiff_ode/gpu_ode_continuous_callbacks.jl")
         end
         # device Random not implemented yet
-        @time @testset "GPU Kernelized SDE Regression" begin
+        @time @safetestset "GPU Kernelized SDE Regression" begin
             include("gpu_kernel_de/gpu_sde_regression.jl")
         end
-        @time @testset "GPU Kernelized SDE Convergence" begin
+        @time @safetestset "GPU Kernelized SDE Convergence" begin
             include("gpu_kernel_de/gpu_sde_convergence.jl")
         end
     end
 end
 
-# Allocation tests run separately to avoid precompilation interference
-if GROUP == "all" || GROUP == "nopre"
-    @time @safetestset "Allocation Tests" begin
-        include("alloc_tests.jl")
+if GROUP == "CUDA"
+    @time @safetestset "Enzyme ensemble gradients" begin
+        include("enzyme_environment.jl")
     end
 end

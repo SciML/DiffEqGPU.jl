@@ -1,4 +1,4 @@
-@inline function step!(integ::GPUKvaerno3I{false, S, T}, ts, us) where {T, S}
+@muladd @inline function step!(integ::GPUKvaerno3I{false, S, T}, ts, us) where {T, S}
     dt = integ.dt
     t = integ.t
     p = integ.p
@@ -88,7 +88,7 @@
     return saved_in_cb
 end
 
-@inline function step!(integ::GPUAKvaerno3I{false, S, T}, ts, us) where {T, S}
+@muladd @inline function step!(integ::GPUAKvaerno3I{false, S, T}, ts, us) where {T, S}
     beta1, beta2, qmax, qmin, gamma, qoldinit,
         _ = build_adaptive_controller_cache(
         integ.alg,
@@ -182,11 +182,11 @@ end
             (abstol .+ max.(abs.(uprev), abs.(u)) * reltol)
         EEst = DiffEqBase.ODE_DEFAULT_NORM(tmp, t)
 
+        q11 = _controller_pow(EEst, beta1)
         if iszero(EEst)
             q = inv(qmax)
         else
-            q11 = EEst^beta1
-            q = q11 / (qold^beta2)
+            q = q11 / _controller_pow(qold, beta2)
         end
 
         if EEst > 1
@@ -195,7 +195,6 @@ end
             q = max(inv(qmax), min(inv(qmin), q / gamma))
             qold = max(EEst, qoldinit)
             dtnew = dt / q #dtnew
-            dtnew = min(abs(dtnew), abs(tf - t - dt))
 
             @inbounds begin # Necessary for interpolation
                 integ.k1 = k1
@@ -203,26 +202,24 @@ end
             end
 
             integ.dt = dt
-            integ.dtnew = dtnew
             integ.qold = qold
             integ.tprev = t
             integ.u = u
 
-            if (tf - t - dt) < convert(T, 1.0f-14)
+            if _tstop_in_step(integ, tf, T)
+                integ.t = integ.tstops[integ.tstops_idx]
+                if abs(integ.t - (t + dt)) > eps(integ.t)
+                    integ.u = integ(integ.t)
+                end
+                dt = integ.t - integ.tprev
+                integ.tstops_idx += 1
+            elseif (tf - t - dt) < convert(T, 1.0f-14)
                 integ.t = tf
             else
-                if integ.tstops !== nothing && integ.tstops_idx <= length(integ.tstops) &&
-                        integ.tstops[integ.tstops_idx] - integ.t - integ.dt -
-                        100 * eps(T) < 0
-                    integ.t = integ.tstops[integ.tstops_idx]
-                    integ.u = integ(integ.t)
-                    dt = integ.t - integ.tprev
-                    integ.tstops_idx += 1
-                else
-                    ##Advance the integrator
-                    integ.t += dt
-                end
+                ##Advance the integrator
+                integ.t += dt
             end
+            integ.dtnew = min(abs(dtnew), abs(_next_stop(integ, tf) - integ.t))
         end
     end
 

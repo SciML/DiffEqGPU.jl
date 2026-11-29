@@ -1,7 +1,7 @@
 function SciMLBase.__solve(
         ensembleprob::SciMLBase.AbstractEnsembleProblem,
         alg::Union{
-            SciMLBase.DEAlgorithm, Nothing,
+            SciMLBase.AbstractDEAlgorithm, Nothing,
             DiffEqGPU.GPUODEAlgorithm, DiffEqGPU.GPUSDEAlgorithm,
         },
         ensemblealg::Union{
@@ -10,14 +10,29 @@ function SciMLBase.__solve(
         };
         trajectories, batch_size = trajectories,
         unstable_check = (dt, u, p, t) -> false, adaptive = true,
+        seed = nothing,
+        rng = nothing,
+        rng_func = SciMLBase.default_rng_func,
         kwargs...
     )
     if trajectories == 1
         return SciMLBase.__solve(
             ensembleprob, alg, EnsembleSerial(); trajectories = 1,
-            kwargs...
+            seed, rng, rng_func, kwargs...
         )
     end
+
+    # Pre-generate per-trajectory seeds for reproducibility (matching SciMLBase v3 protocol)
+    sim_seeds = (rng !== nothing || seed !== nothing) ?
+        SciMLBase.generate_sim_seeds(rng, seed, trajectories) : nothing
+
+    # Bundle ensemble RNG state for passing to SciMLBase.solve_batch (CPU offload path)
+    ensemble_rng_state = (;
+        sim_seeds,
+        _solve_rng_mode = Val(:none),
+        rng_func,
+        master_rng = rng,
+    )
 
     cpu_trajectories = (
             (
@@ -30,10 +45,15 @@ function SciMLBase.__solve(
         round(Int, trajectories * ensemblealg.cpu_offload) : 0
     gpu_trajectories = trajectories - cpu_trajectories
 
+    if alg isa GPUTsit5IController && cpu_trajectories != 0
+        throw(ArgumentError("GPUTsit5IController requires cpu_offload = 0."))
+    end
+
     num_batches = gpu_trajectories ÷ batch_size
     num_batches * batch_size != gpu_trajectories && (num_batches += 1)
 
-    if cpu_trajectories != 0 && ensembleprob.reduction === SciMLBase.DEFAULT_REDUCTION
+    cpu_work = if cpu_trajectories != 0 &&
+            ensembleprob.reduction === SciMLBase.DEFAULT_REDUCTION
         cpu_II = (gpu_trajectories + 1):trajectories
         _alg = if alg isa GPUODEAlgorithm
             if adaptive == false
@@ -53,8 +73,8 @@ function SciMLBase.__solve(
 
         function f()
             return SciMLBase.solve_batch(
-                ensembleprob, _alg, EnsembleThreads(), cpu_II, nothing;
-                kwargs...
+                ensembleprob, _alg, EnsembleThreads(), cpu_II, nothing,
+                ensemble_rng_state; kwargs...
             )
         end
 
@@ -63,17 +83,21 @@ function SciMLBase.__solve(
             put!(cpu_sols, f())
         end
         schedule(t)
+        (; cpu_sols, t)
+    else
+        nothing
     end
 
     if num_batches == 1 && ensembleprob.reduction === SciMLBase.DEFAULT_REDUCTION
         time = @elapsed sol = batch_solve(
             ensembleprob, alg, ensemblealg,
             1:gpu_trajectories, adaptive;
-            unstable_check = unstable_check, kwargs...
+            sim_seeds, rng_func, master_rng = rng,
+            unstable_check, kwargs...
         )
-        if cpu_trajectories != 0
-            wait(t)
-            sol = vcat(sol, take!(cpu_sols))
+        if cpu_work !== nothing
+            wait(cpu_work.t)
+            sol = vcat(sol, take!(cpu_work.cpu_sols))
         end
         return SciMLBase.EnsembleSolution(sol, time, true)
     end
@@ -83,7 +107,8 @@ function SciMLBase.__solve(
         similar(
             batch_solve(
                 ensembleprob, alg, ensemblealg, 1:batch_size, adaptive;
-                unstable_check = unstable_check, kwargs...
+                sim_seeds, rng_func, master_rng = rng,
+                unstable_check, kwargs...
             ),
             0
         ) :
@@ -100,7 +125,8 @@ function SciMLBase.__solve(
                 end
                 batch_data = batch_solve(
                     ensembleprob, alg, ensemblealg, I, adaptive;
-                    unstable_check = unstable_check, kwargs...
+                    sim_seeds, rng_func, master_rng = rng,
+                    unstable_check, kwargs...
                 )
                 if ensembleprob.reduction !== SciMLBase.DEFAULT_REDUCTION
                     u, _ = ensembleprob.reduction(u, batch_data, I)
@@ -120,7 +146,8 @@ function SciMLBase.__solve(
                 end
                 x = batch_solve(
                     ensembleprob, alg, ensemblealg, I, adaptive;
-                    unstable_check = unstable_check, kwargs...
+                    sim_seeds, rng_func, master_rng = rng,
+                    unstable_check, kwargs...
                 )
                 yield()
                 if ensembleprob.reduction !== SciMLBase.DEFAULT_REDUCTION
@@ -133,9 +160,9 @@ function SciMLBase.__solve(
     end
 
     return if ensembleprob.reduction === SciMLBase.DEFAULT_REDUCTION
-        if cpu_trajectories != 0
-            wait(t)
-            sols = vcat(reduce(vcat, vec.(sols)), take!(cpu_sols))
+        if cpu_work !== nothing
+            wait(cpu_work.t)
+            sols = vcat(reduce(vcat, vec.(sols)), take!(cpu_work.cpu_sols))
         else
             sols = reduce(vcat, sols)
         end
@@ -145,45 +172,127 @@ function SciMLBase.__solve(
     end
 end
 
+function _make_ensemble_context(i, sim_seeds, rng_func, master_rng)
+    sim_seed = sim_seeds !== nothing ? sim_seeds[i] : nothing
+    pre_ctx = SciMLBase.EnsembleContext(i, 1, 0, sim_seed, nothing, master_rng)
+    sim_rng = rng_func(pre_ctx)
+    return @set pre_ctx.rng = sim_rng
+end
+
+# Enzyme needs numeric fields first and uninlined construction to retain aggregate type information.
+struct KernelODEProblem{U, T, IIP, P, F, K, PT} <: SciMLBase.AbstractODEProblem{U, T, IIP}
+    p::P
+    u0::U
+    tspan::T
+    f::F
+    kwargs::K
+    problem_type::PT
+end
+_kernel_record(prob) = prob
+@noinline function _kernel_record(prob::SciMLBase.ImmutableODEProblem{U, T, IIP, P, F, K, PT}) where {U, T, IIP, P, F, K, PT}
+    kwargs = NamedTuple(prob.kwargs)
+    return KernelODEProblem{U, T, IIP, P, F, typeof(kwargs), PT}(prob.p, prob.u0, prob.tspan, prob.f, kwargs, prob.problem_type)
+end
+
+@inline function _ensemble_problem_fields_isbits(prob)
+    @inbounds for i in 1:nfields(prob)
+        isbits(getfield(prob, i)) || return false
+    end
+    return true
+end
+
+# Mutable ODEProblem wrappers are never `isbits`, but their fields often are. Reconstructing
+# the wrapper shares those fields and still isolates `prob_func` field reassignment.
+function _shallow_reconstruct_problem(prob::ODEProblem{uType, tType, iip}) where {uType, tType, iip}
+    return ODEProblem{iip}(prob.f, prob.u0, prob.tspan, prob.p, prob.problem_type; prob.kwargs...)
+end
+_shallow_reconstruct_problem(prob) = deepcopy(prob)
+
+@inline function _safety_copy_ensemble_prob(prob)
+    isbits(prob) && return prob
+    return _ensemble_problem_fields_isbits(prob) ? _shallow_reconstruct_problem(prob) :
+        deepcopy(prob)
+end
+
+@noinline function _make_kernel_problem(ensembleprob, i, sim_seeds, rng_func::F, master_rng) where {F}
+    ctx = _make_ensemble_context(i, sim_seeds, rng_func, master_rng)
+    prob = ensembleprob.safetycopy ? _safety_copy_ensemble_prob(ensembleprob.prob) :
+        ensembleprob.prob
+    return make_prob_compatible(ensembleprob.prob_func(prob, ctx))
+end
+
+# Enzyme needs reference storage for host aggregate shadows, but primal solves do not.
+@inline _wrap_kernel_host(prob) = within_autodiff() ? Ref(prob) : prob
+@inline _unwrap_kernel_host(prob) = prob
+@inline _unwrap_kernel_host(prob::Ref) = prob[]
+
+# Kernels read problem fields (`f`, `u0`, `tspan`, `p`, `kwargs`) directly, so
+# outside autodiff kernels can consume the adapted problem without the
+# `KernelODEProblem` repackaging. Enzyme needs the record layout for host
+# aggregate shadows.
+@inline function _adapt_kernel_problem(backend, prob)
+    adapted = adapt(backend, prob)
+    return within_autodiff() ? _kernel_record(adapted) : adapted
+end
+
+function _prepare_kernel_problems(ensembleprob, backend, I, sim_seeds, rng_func::F, master_rng) where {F}
+    first_prob = _make_kernel_problem(ensembleprob, first(I), sim_seeds, rng_func, master_rng)
+    first_adapted = _adapt_kernel_problem(backend, first_prob)
+    first_ref = _wrap_kernel_host(first_prob)
+    probs = Vector{typeof(first_ref)}(undef, length(I))
+    adapted_probs = Vector{typeof(first_adapted)}(undef, length(I))
+    probs[1] = first_ref
+    adapted_probs[1] = first_adapted
+    # Adapt during construction: a separate broadcast over isbits problems loses Enzyme gradients.
+    for j in 2:length(I)
+        prob = _make_kernel_problem(ensembleprob, I[j], sim_seeds, rng_func, master_rng)
+        probs[j] = _wrap_kernel_host(prob)
+        adapted_probs[j] = _adapt_kernel_problem(backend, prob)
+    end
+    return probs, adapted_probs
+end
+
+@inline function _kernel_solution(prob, alg, ts, us, i)
+    times = @view ts[:, i]
+    states = @view us[:, i]
+    sol_idx = findlast(x -> x != prob.tspan[1], times)
+    if sol_idx === nothing
+        @error "No solution found" tspan = prob.tspan[1] times
+        error("Batch solve failed")
+    end
+    return SciMLBase.build_solution(
+        prob, alg, @view(times[1:sol_idx]), @view(states[1:sol_idx]);
+        k = nothing, stats = nothing, calculate_error = false,
+        retcode = sol_idx != length(times) ? ReturnCode.Terminated : ReturnCode.Success
+    )
+end
+
 function batch_solve(
         ensembleprob, alg,
         ensemblealg::Union{EnsembleArrayAlgorithm, EnsembleKernelAlgorithm}, I,
         adaptive;
+        sim_seeds = nothing,
+        rng_func = SciMLBase.default_rng_func,
+        master_rng = nothing,
         kwargs...
     )
     @assert !isempty(I)
-    #@assert all(p->p.f === probs[1].f,probs)
 
     return if ensemblealg isa EnsembleGPUKernel
-        if ensembleprob.safetycopy
-            probs = map(I) do i
-                make_prob_compatible(
-                    ensembleprob.prob_func(
-                        deepcopy(ensembleprob.prob),
-                        i,
-                        1
-                    )
-                )
-            end
-        else
-            probs = map(I) do i
-                make_prob_compatible(ensembleprob.prob_func(ensembleprob.prob, i, 1))
-            end
-        end
-        # Using inner saveat requires all of them to be of same size,
-        # because the dimension of CuMatrix is decided by it.
-        # The columns of it are accessed at each thread.
+        kernel_probs, adapted_kernel_probs = _prepare_kernel_problems(
+            ensembleprob, ensemblealg.dev, I, sim_seeds, rng_func, master_rng
+        )
         if !all(
                 Base.Fix2(
-                    (prob1, prob2) -> isequal(prob1.tspan, prob2.tspan),
-                    probs[1]
+                    (prob1, prob2) -> isequal(_unwrap_kernel_host(prob1).tspan, _unwrap_kernel_host(prob2).tspan),
+                    kernel_probs[1]
                 ),
-                probs
+                kernel_probs
             )
             if !iszero(ensemblealg.cpu_offload)
                 error("Different time spans in an Ensemble Simulation with CPU offloading is not supported yet.")
             end
-            if get(probs[1].kwargs, :saveat, nothing) === nothing && !adaptive &&
+            if get(_unwrap_kernel_host(kernel_probs[1]).kwargs, :saveat, nothing) === nothing && !adaptive &&
                     get(kwargs, :save_everystep, true)
                 error("Using different time-spans require either turning off save_everystep or using saveat. If using saveat, it should be of same length across the ensemble.")
             end
@@ -193,79 +302,51 @@ function batch_solve(
                             prob1,
                             prob2,
                         ) -> isequal(
-                            sizeof(
-                                get(
-                                    prob1.kwargs, :saveat,
-                                    nothing
-                                )
-                            ),
-                            sizeof(
-                                get(
-                                    prob2.kwargs, :saveat,
-                                    nothing
-                                )
-                            )
+                            sizeof(get(_unwrap_kernel_host(prob1).kwargs, :saveat, nothing)),
+                            sizeof(get(_unwrap_kernel_host(prob2).kwargs, :saveat, nothing))
                         ),
-                        probs[1]
+                        kernel_probs[1]
                     ),
-                    probs
+                    kernel_probs
                 )
                 error("Using different saveat in EnsembleGPUKernel requires all of them to be of same length. Use saveats of same size only.")
             end
         end
 
-        if alg isa Union{GPUODEAlgorithm, GPUSDEAlgorithm}
-            # Get inner saveat if global one isn't specified
-            _saveat = get(probs[1].kwargs, :saveat, nothing)
-            saveat = _saveat === nothing ? get(kwargs, :saveat, nothing) : _saveat
-            solts,
-                solus = batch_solve_up_kernel(
-                ensembleprob, probs, alg, ensemblealg, I,
-                adaptive; saveat = saveat, kwargs...
-            )
-            [
-                begin
-                        ts = @view solts[:, i]
-                        us = @view solus[:, i]
-                        sol_idx = findlast(x -> x != probs[i].tspan[1], ts)
-                        if sol_idx === nothing
-                            @error "No solution found" tspan = probs[i].tspan[1] ts
-                            error("Batch solve failed")
-                    end
-                        @views ensembleprob.output_func(
-                            SciMLBase.build_solution(
-                                probs[i],
-                                alg,
-                                ts[1:sol_idx],
-                                us[1:sol_idx],
-                                k = nothing,
-                                stats = nothing,
-                                calculate_error = false,
-                                retcode = sol_idx !=
-                                length(ts) ?
-                                ReturnCode.Terminated :
-                                ReturnCode.Success
-                            ),
-                            i
-                        )[1]
-                    end
-                    for i in eachindex(probs)
-            ]
-
-        else
+        if !(alg isa Union{GPUODEAlgorithm, GPUSDEAlgorithm})
             error("We don't have solvers implemented for this algorithm yet")
         end
+
+        _saveat = get(_unwrap_kernel_host(kernel_probs[1]).kwargs, :saveat, nothing)
+        saveat = _saveat === nothing ? get(kwargs, :saveat, nothing) : _saveat
+        solts, kernel_solus = batch_solve_up_kernel(
+            ensembleprob, kernel_probs, adapted_kernel_probs, alg, ensemblealg, I,
+            adaptive; saveat, kwargs...
+        )
+        [
+            begin
+                ensembleprob.output_func(
+                    _kernel_solution(
+                        _unwrap_kernel_host(kernel_probs[i]), alg, solts, kernel_solus, i
+                    ),
+                    _make_ensemble_context(I[i], sim_seeds, rng_func, master_rng)
+                )[1]
+            end
+                for i in eachindex(kernel_probs)
+        ]
     else
         if ensembleprob.safetycopy
             probs = map(I) do i
-                ensembleprob.prob_func(deepcopy(ensembleprob.prob), i, 1)
+                ctx = _make_ensemble_context(i, sim_seeds, rng_func, master_rng)
+                ensembleprob.prob_func(deepcopy(ensembleprob.prob), ctx)
             end
         else
             probs = map(I) do i
-                ensembleprob.prob_func(ensembleprob.prob, i, 1)
+                ctx = _make_ensemble_context(i, sim_seeds, rng_func, master_rng)
+                ensembleprob.prob_func(ensembleprob.prob, ctx)
             end
         end
-        u0 = reduce(hcat, Array(probs[i].u0) for i in 1:length(I))
+        u0 = _hcat_batch([Array(probs[i].u0) for i in 1:length(I)])
 
         if !all(
                 Base.Fix2(
@@ -279,11 +360,7 @@ function batch_solve(
             @assert all(prob -> isbits(prob.p), probs)
 
             # Remaking the problem to normalize time span values..."
-            p = reduce(
-                hcat,
-                ParamWrapper(probs[i].p, probs[i].tspan)
-                    for i in 1:length(I)
-            )
+            p = _hcat_batch([ParamWrapper(probs[i].p, probs[i].tspan) for i in 1:length(I)])
 
             # Change the tspan of first problem to (0,1)
             orig_prob = probs[1]
@@ -295,52 +372,48 @@ function batch_solve(
             sol,
                 solus = batch_solve_up(
                 ensembleprob, probs, alg, ensemblealg, I,
-                u0, p; adaptive = adaptive, kwargs...
+                u0, p; adaptive, kwargs...
             )
 
             probs[1] = orig_prob
 
             [
                 ensembleprob.output_func(
-                        SciMLBase.build_solution(
-                            probs[i], alg,
-                            map(
-                                t -> probs[i].tspan[1] +
+                    SciMLBase.build_solution(
+                        probs[i], alg,
+                        map(
+                            t -> probs[i].tspan[1] +
                                 (
-                                    probs[i].tspan[2] -
+                                probs[i].tspan[2] -
                                     probs[i].tspan[1]
-                                ) *
+                            ) *
                                 t,
-                                sol.t
-                            ), solus[i],
-                            stats = sol.stats,
-                            retcode = sol.retcode
-                        ),
-                        i
-                    )[1]
+                            sol.t
+                        ), solus[i],
+                        stats = sol.stats,
+                        retcode = sol.retcode
+                    ),
+                    _make_ensemble_context(I[i], sim_seeds, rng_func, master_rng)
+                )[1]
                     for i in 1:length(probs)
             ]
         else
-            p = reduce(
-                hcat,
-                probs[i].p isa AbstractArray ? Array(probs[i].p) : probs[i].p
-                    for i in 1:length(I)
-            )
+            p = pack_ordinary_parameters(probs)
             sol,
                 solus = batch_solve_up(
                 ensembleprob, probs, alg, ensemblealg, I, u0, p;
-                adaptive = adaptive, kwargs...
+                adaptive, kwargs...
             )
             [
                 ensembleprob.output_func(
-                        SciMLBase.build_solution(
-                            probs[i], alg, sol.t,
-                            solus[i],
-                            stats = sol.stats,
-                            retcode = sol.retcode
-                        ),
-                        i
-                    )[1]
+                    SciMLBase.build_solution(
+                        probs[i], alg, sol.t,
+                        solus[i],
+                        stats = sol.stats,
+                        retcode = sol.retcode
+                    ),
+                    _make_ensemble_context(I[i], sim_seeds, rng_func, master_rng)
+                )[1]
                     for i in 1:length(probs)
             ]
         end
@@ -348,10 +421,10 @@ function batch_solve(
 end
 
 function batch_solve_up_kernel(
-        ensembleprob, probs, alg, ensemblealg, I, adaptive;
+        ensembleprob, probs, adapted_probs, alg, ensemblealg, I, adaptive;
         kwargs...
     )
-    _callback = CallbackSet(generate_callback(probs[1], length(I), ensemblealg; kwargs...))
+    _callback = CallbackSet(generate_callback(_unwrap_kernel_host(probs[1]), length(I), ensemblealg; kwargs...))
 
     _callback = CallbackSet(
         convert.(
@@ -365,9 +438,8 @@ function batch_solve_up_kernel(
     )
 
     dev = ensemblealg.dev
-    probs = adapt(dev, adapt.((dev,), probs))
+    probs = _kernel_transfer(dev, adapted_probs)
 
-    #Adaptive version only works with saveat
     if adaptive
         ts,
             us = vectorized_asolve(
@@ -381,8 +453,8 @@ function batch_solve_up_kernel(
             kwargs..., callback = _callback
         )
     end
-    solus = Array(us)
-    solts = Array(ts)
+    solus = _kernel_transfer(CPU(), us)
+    solts = _kernel_transfer(CPU(), ts)
     return (solts, solus)
 end
 
@@ -414,14 +486,9 @@ function batch_solve_up(ensembleprob, probs, alg, ensemblealg, I, u0, p; kwargs.
         colorvec = nothing
     end
 
+    _alg = ensemble_array_alg(alg, probs[1].f, len)
     _callback = generate_callback(probs[1], length(I), ensemblealg; kwargs...)
     prob = generate_problem(probs[1], u0, p, jac_prototype, colorvec)
-
-    if hasproperty(alg, :linsolve)
-        _alg = remake(alg, linsolve = LinSolveGPUSplitFactorize(len, -1))
-    else
-        _alg = alg
-    end
 
     sol = solve(
         prob, _alg; kwargs..., callback = _callback, merge_callbacks = false,
@@ -450,6 +517,16 @@ function seed_duals(
     ]
 end
 
+# Scalar-per-trajectory packs from `pack_ordinary_parameters` are 1-D. Seed one Dual
+# partial per entry so kernels still receive scalar Dual parameters via `ensemble_param`.
+function seed_duals(
+        x::AbstractVector{V}, ::Type{T},
+        ::ForwardDiff.Chunk{N} = ForwardDiff.Chunk{1}()
+    ) where {V, T, N}
+    seeds = ForwardDiff.construct_seeds(ForwardDiff.Partials{N, V})
+    return [ForwardDiff.Dual{T}(xj, seeds[1]) for xj in x]
+end
+
 function extract_dus(us)
     jsize = size(us[1], 1), ForwardDiff.npartials(us[1][1])
     utype = typeof(ForwardDiff.value(us[1][1]))
@@ -461,6 +538,14 @@ function extract_dus(us)
             end
             du_i
         end
+    end
+end
+
+# Match the packed `p` layout: matrix packs → matrix cotangent; scalar vector packs → vector.
+_batch_param_cotangent(::AbstractMatrix, adj) = Array(VectorOfArray(adj))
+function _batch_param_cotangent(::AbstractVector, adj)
+    return map(adj) do a
+        a isa Number ? a : a[1]
     end
 end
 
@@ -499,14 +584,9 @@ function ChainRulesCore.rrule(
         colorvec = nothing
     end
 
+    _alg = ensemble_array_alg(alg, probs[1].f, len)
     _callback = generate_callback(probs[1], length(I), ensemblealg)
     prob = generate_problem(probs[1], u0, pdual, jac_prototype, colorvec)
-
-    if hasproperty(alg, :linsolve)
-        _alg = remake(alg, linsolve = LinSolveGPUSplitFactorize(len, -1))
-    else
-        _alg = alg
-    end
 
     sol = solve(
         prob, _alg; kwargs..., callback = _callback, merge_callbacks = false,
@@ -533,19 +613,19 @@ function ChainRulesCore.rrule(
                 J'v
             end
         end
-        return (ntuple(_ -> NoTangent(), 7)..., Array(VectorOfArray(adj)))
+        return (ntuple(_ -> NoTangent(), 7)..., _batch_param_cotangent(p, adj))
     end
     return (sol, solus), batch_solve_up_adjoint
 end
 
 function solve_batch(
-        prob, alg, ensemblealg::EnsembleThreads, II, pmap_batch_size;
-        kwargs...
+        prob, alg, ensemblealg::EnsembleThreads, II, pmap_batch_size,
+        ensemble_rng_state; kwargs...
     )
     if length(II) == 1 || Threads.nthreads() == 1
         return SciMLBase.solve_batch(
-            prob, alg, EnsembleSerial(), II, pmap_batch_size;
-            kwargs...
+            prob, alg, EnsembleSerial(), II, pmap_batch_size,
+            ensemble_rng_state; kwargs...
         )
     end
 
@@ -565,8 +645,8 @@ function solve_batch(
             I_local = II[(batch_size * (i - 1) + 1):(batch_size * i)]
         end
         SciMLBase.solve_batch(
-            prob, alg, EnsembleSerial(), I_local, pmap_batch_size;
-            kwargs...
+            prob, alg, EnsembleSerial(), I_local, pmap_batch_size,
+            ensemble_rng_state; kwargs...
         )
     end
     return SciMLBase.tighten_container_eltype(batch_data)

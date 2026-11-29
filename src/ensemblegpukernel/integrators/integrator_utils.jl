@@ -10,8 +10,42 @@ function build_adaptive_controller_cache(alg::A, ::Type{T}) where {A, T}
     return beta1, beta2, qmax, qmin, gamma, qoldinit, qold
 end
 
+function build_adaptive_controller_cache(::GPUTsit5IController, ::Type{T}) where {T}
+    return T(1 / 5), zero(T), T(5), T(1 / 5), T(9 / 10), T(1.0e-4), T(1.0e-4)
+end
+
+# Step-size controller power, through `fastpower` as in the OrdinaryDiffEq controllers.
+# `fastpower` evaluates in Float32, so zero, NaN, Inf and values outside the normal Float32
+# range use `^`, and a non-finite error estimate keeps producing a non-finite step size.
+@inline _controller_pow(x, y) = floatmin(Float32) <= x <= floatmax(Float32) ?
+    fastpower(x, y) : x^y
+
+# `qold^beta2` of the PI controller. The I controller has `beta2 = 0`, so the factor is
+# exactly one.
+@inline _qold_factor(alg, qold, beta2) = _controller_pow(qold, beta2)
+@inline _qold_factor(::GPUTsit5IController, qold, beta2) = one(qold)
+
+# Whether a pending tstop before `tf` falls inside the step just accepted from `integ.t`.
+@inline function _tstop_in_step(integ, tf, ::Type{T}) where {T}
+    tstops = integ.tstops
+    (tstops === nothing || integ.tstops_idx > length(tstops)) && return false
+    stop = @inbounds tstops[integ.tstops_idx]
+    return stop < tf && stop - integ.t - integ.dt - T(100) * eps(T) < T(0)
+end
+
+# The next time the adaptive integrator has to land on exactly: the next pending
+# tstop after `integ.t` and before `tf`, otherwise `tf`.
+@inline function _next_stop(integ, tf)
+    tstops = integ.tstops
+    if tstops !== nothing && integ.tstops_idx <= length(tstops)
+        stop = @inbounds tstops[integ.tstops_idx]
+        integ.t < stop < tf && return stop
+    end
+    return tf
+end
+
 @inline function savevalues!(
-        integrator::DiffEqBase.AbstractODEIntegrator{
+        integrator::SciMLBase.AbstractODEIntegrator{
             AlgType,
             IIP,
             S,
@@ -50,7 +84,7 @@ end
 end
 
 @inline function DiffEqBase.terminate!(
-        integrator::DiffEqBase.AbstractODEIntegrator{
+        integrator::SciMLBase.AbstractODEIntegrator{
             AlgType,
             IIP, S,
             T,
@@ -67,7 +101,7 @@ end
 end
 
 @inline function apply_discrete_callback!(
-        integrator::DiffEqBase.AbstractODEIntegrator{
+        integrator::SciMLBase.AbstractODEIntegrator{
             AlgType,
             IIP,
             S, T,
@@ -91,7 +125,7 @@ end
 end
 
 @inline function apply_discrete_callback!(
-        integrator::DiffEqBase.AbstractODEIntegrator{
+        integrator::SciMLBase.AbstractODEIntegrator{
             AlgType,
             IIP,
             S, T,
@@ -111,7 +145,7 @@ end
 end
 
 @inline function apply_discrete_callback!(
-        integrator::DiffEqBase.AbstractODEIntegrator{
+        integrator::SciMLBase.AbstractODEIntegrator{
             AlgType,
             IIP,
             S, T,
@@ -137,7 +171,7 @@ end
 end
 
 @inline function apply_discrete_callback!(
-        integrator::DiffEqBase.AbstractODEIntegrator{
+        integrator::SciMLBase.AbstractODEIntegrator{
             AlgType,
             IIP,
             S, T,
@@ -156,7 +190,7 @@ end
 end
 
 @inline function interpolate(
-        integrator::DiffEqBase.AbstractODEIntegrator{
+        integrator::SciMLBase.AbstractODEIntegrator{
             AlgType,
             IIP,
             S,
@@ -176,7 +210,7 @@ end
 end
 
 @inline function _change_t_via_interpolation!(
-        integrator::DiffEqBase.AbstractODEIntegrator{
+        integrator::SciMLBase.AbstractODEIntegrator{
             AlgType,
             IIP,
             S,
@@ -205,7 +239,7 @@ end
     end
 end
 @inline function DiffEqBase.change_t_via_interpolation!(
-        integrator::DiffEqBase.AbstractODEIntegrator{
+        integrator::SciMLBase.AbstractODEIntegrator{
             AlgType,
             IIP,
             S,
@@ -227,7 +261,7 @@ end
 end
 
 @inline function apply_callback!(
-        integrator::DiffEqBase.AbstractODEIntegrator{
+        integrator::SciMLBase.AbstractODEIntegrator{
             AlgType, IIP,
             S, T,
         },
@@ -272,7 +306,7 @@ end
 end
 
 @inline function handle_callbacks!(
-        integrator::DiffEqBase.AbstractODEIntegrator{
+        integrator::SciMLBase.AbstractODEIntegrator{
             AlgType,
             IIP, S, T,
         },
@@ -384,7 +418,7 @@ end
 end
 
 @inline function DiffEqBase.find_callback_time(
-        integrator::DiffEqBase.AbstractODEIntegrator{
+        integrator::SciMLBase.AbstractODEIntegrator{
             AlgType,
             IIP,
             S,
@@ -442,7 +476,7 @@ end
 end
 
 @inline function SciMLBase.get_tmp_cache(
-        integrator::DiffEqBase.AbstractODEIntegrator{
+        integrator::SciMLBase.AbstractODEIntegrator{
             AlgType,
             IIP,
             S, T,
@@ -458,7 +492,7 @@ end
 end
 
 @inline function DiffEqBase.get_condition(
-        integrator::DiffEqBase.AbstractODEIntegrator{
+        integrator::SciMLBase.AbstractODEIntegrator{
             AlgType,
             IIP,
             S, T,

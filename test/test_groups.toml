@@ -1,0 +1,20 @@
+[CPU]
+versions = ["lts", "1", "pre"]
+
+["CPU 32-bit"]
+group = "CPU"
+versions = ["1"]
+os = ["ubuntu-latest"]
+arch = "x86"
+
+[JLArrays]
+versions = ["lts", "1", "pre"]
+
+[OpenCL]
+versions = ["lts", "1", "pre"]
+
+[QA]
+versions = ["lts", "1"]
+
+[Enzyme]
+versions = ["lts", "1"]
