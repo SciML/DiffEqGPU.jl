@@ -142,6 +142,9 @@ if GROUP == "CPU"
     @time @safetestset "Rodas trial and event handling" begin
         include("gpu_kernel_de/stiff_ode/rodas_trial_events.jl")
     end
+    @time @safetestset "Rodas master contracts" begin
+        include("gpu_kernel_de/stiff_ode/rodas_master_parity.jl")
+    end
     @time @safetestset "Public generic interfaces" begin
         include("public_interface.jl")
     end

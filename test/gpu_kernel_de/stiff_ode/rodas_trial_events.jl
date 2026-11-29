@@ -3,6 +3,12 @@ using DiffEqGPU, KernelAbstractions, SciMLBase, StaticArrays, Test
 const event_backend = EnsembleGPUKernel(CPU(), 0.0)
 const default_rodas = isdefined(DiffEqGPU, :GPURodas3) ?
     (GPURodas3(), GPURodas4(), GPURodas42()) : (GPURodas4(), GPURodas5P())
+const adaptive_rodas = isdefined(DiffEqGPU, :GPURodas3) ?
+    (default_rodas..., GPURodas5P()) : default_rodas
+const rodas_modes = (
+    ((alg, false) for alg in default_rodas)...,
+    ((alg, true) for alg in adaptive_rodas)...,
+)
 const singular_rodas_trials = (
     (GPURodas4(), 8.0), (GPURodas5P(), inv(0.5 * 0.21193756319429014)),
     (isdefined(DiffEqGPU, :GPURodas3) ? ((GPURodas3(), 4.0), (GPURodas42(), 8.0)) : ())...,
@@ -23,7 +29,7 @@ add_ten!(integ) = (integ.u += SA[oftype(integ.t, 10)])
     @test sol.u[end] ≈ exp(rate / 2) * u0 rtol = 1.0e-5
 end
 
-@testset "Keep samples accepted before trial failure ($alg)" for alg in default_rodas
+@testset "Keep samples accepted before trial failure ($alg)" for alg in adaptive_rodas
     rhs(u, p, t) = SA[t <= 0.25 ? 1.0 : NaN]
     prob = ODEProblem(rhs, SA[0.0], (0.0, 0.5))
     sol = solve(
@@ -36,7 +42,7 @@ end
 end
 
 @testset "Exhausted nonfinite adaptive trials ($alg, saveat = $save_times)" for
-    alg in default_rodas, save_times in (nothing, [0.125, 0.5], [0.0, 0.125, 0.5])
+    alg in adaptive_rodas, save_times in (nothing, [0.125, 0.5], [0.0, 0.125, 0.5])
     prob = ODEProblem((u, p, t) -> SA[NaN], SA[1.0], (0.0, 0.5))
     sol = solve(
         EnsembleProblem(prob), alg, event_backend;
@@ -47,8 +53,14 @@ end
     @test sol.u == (save_times == [0.125, 0.5] ? SVector{1, Float64}[] : [SA[1.0]])
 end
 
+@testset "Host launcher reports exhausted nonfinite trials ($alg)" for alg in adaptive_rodas
+    prob = ODEProblem((u, p, t) -> SA[NaN], SA[1.0], (0.0, 0.5))
+    compatible = DiffEqGPU.make_prob_compatible(prob)
+    @test_throws "dt<dtmin" DiffEqGPU.vectorized_asolve([compatible, compatible], prob, alg; dt = 0.5)
+end
+
 @testset "Save through continuous event ($alg, adaptive = $adaptive)" for
-    alg in default_rodas, adaptive in (false, true)
+    (alg, adaptive) in rodas_modes
     prob = ODEProblem(unit_event_rhs, SA[0.0], (0.0, 0.5))
     cb = ContinuousCallback(
         (u, t, integ) -> t - 0.25, add_ten!;
@@ -65,7 +77,7 @@ end
 end
 
 @testset "Initial or duplicate stops ($alg, adaptive = $adaptive, $stops)" for
-    alg in default_rodas, adaptive in (false, true), stops in ([0.0, 0.25], [0.25, 0.25])
+    (alg, adaptive) in rodas_modes, stops in ([0.0, 0.25], [0.25, 0.25])
     prob = ODEProblem(unit_event_rhs, SA[0.0], (0.0, 0.5))
     save_times = [0.125, 0.25, 0.375, 0.5]
     sol = solve(
@@ -77,7 +89,7 @@ end
 end
 
 @testset "Continuous rewind preserves the next stop ($alg, adaptive = $adaptive)" for
-    alg in default_rodas, adaptive in (false, true)
+    (alg, adaptive) in rodas_modes
     prob = ODEProblem(unit_event_rhs, SA[0.0], (0.0, 0.5))
     continuous = ContinuousCallback(
         (u, t, integ) -> t - 0.125, integ -> nothing;
@@ -96,7 +108,7 @@ end
 end
 
 @testset "Float32 stop and event sweep ($alg, adaptive = $adaptive)" for
-    alg in default_rodas, adaptive in (false, true)
+    (alg, adaptive) in rodas_modes
     # A stop lies between samples and another lies beyond the time span.
     rhs(u, p, t) = t > 0.5f0 ? error("RHS evaluated past the final time") : SA[1.0f0]
     prob = ODEProblem(rhs, SA[0.0f0], (0.0f0, 0.5f0))

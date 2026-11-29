@@ -14,6 +14,21 @@ unit_rhs(u, p, t) = SA[1.0]
     @test only.(sol.u) ≈ save_times atol = 1.0e-12
 end
 
+@testset "Valid row counts for different callback histories ($alg)" for alg in (GPURodas3(), GPURodas4(), GPURodas42())
+    prob = ODEProblem(unit_rhs, SA[0.0], (0.0, 0.5), 0.125)
+    inputs = [DiffEqGPU.make_prob_compatible(remake(prob; p)) for p in (0.125, 0.75)]
+    cb = CallbackSet(
+        DiffEqGPU.GPUContinuousCallback((u, t, integ) -> t - integ.p, integ -> (integ.u += SA[10.0]))
+    )
+    ts, us, counts = DiffEqGPU.vectorized_solve(inputs, prob, alg; dt = 0.25, callback = cb, return_counts = true)
+    @test counts == [4, 3]
+    @test size(ts) == size(us) == (4, 2)
+    @test ts[1:counts[1], 1] == [0.0, 0.125, 0.375, 0.5]
+    @test ts[1:counts[2], 2] == [0.0, 0.25, 0.5]
+    @test only.(us[1:counts[1], 1]) ≈ [0.0, 0.125, 10.375, 10.5] atol = 1.0e-12
+    @test only.(us[1:counts[2], 2]) ≈ [0.0, 0.25, 0.5] atol = 1.0e-12
+end
+
 @testset "Fixed shortened step with a singular mass matrix ($alg)" for alg in (GPURodas3(), GPURodas42())
     f = ODEFunction((u, p, t) -> SA[1.0, u[1] - u[2]]; mass_matrix = SA[1.0 0.0; 0.0 0.0])
     prob = ODEProblem(f, SA[0.0, 0.0], (0.0, 0.25))
