@@ -1,19 +1,23 @@
-@muladd @inline function step!(integ::GPURodas3I{false, S, T}, ts, us, tf = T(Inf)) where {T, S}
+@muladd @inline function step!(integ::GPURodas3I{false, S, T}, ts, us) where {T, S}
+    dt = integ.dt
     t = integ.t
     p = integ.p
     f = integ.f
     integ.uprev = integ.u
     uprev = integ.u
     @unpack a21, a31, a32, a41, a42, a43, C21, C31, C32, C41, C42, C43,
-        γ, c2, d1, d2, d3, d4 = integ.tab
+        γ, c2, c3, d1, d2, d3, d4 = integ.tab
 
-    dt, tnext, stop = _fixed_rodas_trial(integ, tf)
-    if tnext <= t
-        integ.retcode = ReturnCode.DtLessThanMin
-        return false
-    end
     integ.tprev = t
-    integ.t = tnext
+    saved_in_cb = false
+    if integ.tstops !== nothing && integ.tstops_idx <= length(integ.tstops) &&
+            (integ.tstops[integ.tstops_idx] - integ.t - integ.dt - 100 * eps(T) < 0)
+        integ.t = integ.tstops[integ.tstops_idx]
+        dt = integ.t - integ.tprev
+        integ.tstops_idx += 1
+    else
+        integ.t += dt
+    end
     integ.dtstep = dt
 
     Jf, _ = build_J_W(integ.alg, f, γ, dt)
@@ -47,12 +51,12 @@
     linsolve_tmp = du + dtd2 * dT + mass_matrix * (dtC21 * k1)
     k2 = linear_solve(W, -linsolve_tmp)
     u = uprev + a31 * k1 + a32 * k2
-    du = f(u, p, tnext) # c3 = 1
+    du = f(u, p, t + c3 * dt)
 
     linsolve_tmp = du + dtd3 * dT + mass_matrix * (dtC31 * k1 + dtC32 * k2)
     k3 = linear_solve(W, -linsolve_tmp)
     u = uprev + a41 * k1 + a42 * k2 + a43 * k3
-    du = f(u, p, tnext)
+    du = f(u, p, t + dt)
 
     linsolve_tmp = du + dtd4 * dT + mass_matrix * (dtC41 * k1 + dtC42 * k2 + dtC43 * k3)
     k4 = linear_solve(W, -linsolve_tmp)
@@ -60,11 +64,10 @@
 
     @inbounds begin
         integ.k1 = du0
-        integ.k2 = f(integ.u, p, tnext)
+        integ.k2 = f(integ.u, p, t + dt)
     end
 
     _, saved_in_cb = handle_callbacks!(integ, ts, us)
-    _finish_fixed_rodas_step!(integ, tnext, stop)
 
     return saved_in_cb
 end
@@ -79,9 +82,10 @@ end
     t = integ.t
     p = integ.p
     tf = integ.tf
-    _advance_tstops!(integ)
+    # Keep the stage interval and the Hermite interval the same at stops.
     stop = oftype(t, _next_stop(integ, tf))
-    dt = integ.dtnew
+    span = stop - t
+    dt = min(integ.dtnew, span)
 
     f = integ.f
     integ.uprev = integ.u
@@ -100,12 +104,11 @@ end
     Tgrad = build_tgrad(integ.alg, f)
     dT = Tgrad(uprev, p, t)
 
-    while true
-        dt, tnext = _clip_rodas_trial(t, dt, stop)
-        if !_usable_rodas_trial(t, dt, tnext, stop)
-            integ.retcode = ReturnCode.DtLessThanMin
-            return false
-        end
+    EEst = convert(T, Inf)
+
+    while EEst > convert(T, 1.0)
+        dt < convert(T, 1.0f-14) && error("dt<dtmin")
+        tnext = dt == span ? stop : t + dt
 
         dtC21 = C21 / dt
         dtC31 = C31 / dt
@@ -122,42 +125,29 @@ end
 
         mass_matrix = f.mass_matrix
         W = J - mass_matrix * inv(dtgamma)
-        if !all(isfinite, W)
-            dt *= qmin
-            continue
-        end
-        factor, valid = _rodas_trial_factor(W)
-        if !valid
-            dt *= qmin
-            continue
-        end
         du0 = f(uprev, p, t)
 
         linsolve_tmp = du0 + dtd1 * dT
-        k1 = _rodas_trial_solve(factor, -linsolve_tmp)
+        k1 = linear_solve(W, -linsolve_tmp)
         u = uprev + a21 * k1
-        du = _rodas_trial_rhs(f, u, p, t + c2 * dt)
+        du = f(u, p, t + c2 * dt)
 
         linsolve_tmp = du + dtd2 * dT + mass_matrix * (dtC21 * k1)
-        k2 = _rodas_trial_solve(factor, -linsolve_tmp)
+        k2 = linear_solve(W, -linsolve_tmp)
         u = uprev + a31 * k1 + a32 * k2
-        du = _rodas_trial_rhs(f, u, p, tnext) # c3 = 1
+        du = f(u, p, tnext) # c3 = 1
 
         linsolve_tmp = du + dtd3 * dT + mass_matrix * (dtC31 * k1 + dtC32 * k2)
-        k3 = _rodas_trial_solve(factor, -linsolve_tmp)
+        k3 = linear_solve(W, -linsolve_tmp)
         u = uprev + a41 * k1 + a42 * k2 + a43 * k3
-        du = _rodas_trial_rhs(f, u, p, tnext)
+        du = f(u, p, tnext)
 
         linsolve_tmp = du + dtd4 * dT + mass_matrix * (dtC41 * k1 + dtC42 * k2 + dtC43 * k3)
-        k4 = _rodas_trial_solve(factor, -linsolve_tmp)
+        k4 = linear_solve(W, -linsolve_tmp)
         u = u + k4
 
         tmp = k4 ./ (abstol .+ max.(abs.(uprev), abs.(u)) * reltol)
         EEst = DiffEqBase.ODE_DEFAULT_NORM(tmp, t)
-        if !isfinite(EEst) || !all(isfinite, u)
-            dt *= qmin
-            continue
-        end
 
         if iszero(EEst)
             q = inv(qmax)
@@ -172,27 +162,24 @@ end
             q = max(inv(qmax), min(inv(qmin), q / gamma))
             qold = max(EEst, qoldinit)
 
-            du1 = f(u, p, tnext)
-            if !all(isfinite, du1)
-                dt *= qmin
-                continue
+            @inbounds begin
+                integ.k1 = du0
+                integ.k2 = f(u, p, tnext)
             end
-            integ.k1 = du0
-            integ.k2 = du1
 
             integ.dt = dt
-            integ.dtnew = dt / q
             integ.qold = qold
             integ.tprev = t
-            integ.t = tnext
             integ.u = u
-            break
+            integ.t = tnext
+            if tnext == stop && stop != tf
+                integ.tstops_idx += 1
+            end
+            integ.dtnew = min(dt / q, tf - tnext)
         end
     end
 
     _, saved_in_cb = handle_callbacks!(integ, ts, us)
-    _advance_tstops!(integ)
-    integ.dtnew = min(integ.dtnew, oftype(t, _next_stop(integ, tf)) - integ.t)
 
     return saved_in_cb
 end

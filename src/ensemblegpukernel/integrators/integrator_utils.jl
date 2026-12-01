@@ -44,64 +44,8 @@ end
     return tf
 end
 
-@inline function _advance_tstops!(integ)
-    tstops = integ.tstops
-    if tstops !== nothing
-        t = integ.t
-        while integ.tstops_idx <= length(tstops) && oftype(t, @inbounds(tstops[integ.tstops_idx])) <= t
-            integ.tstops_idx += 1
-        end
-    end
-    return nothing
-end
-
-@inline function _clip_rodas_trial(t, dt, stop)
-    remaining = stop - t
-    tnext = t + dt
-    if dt >= remaining || tnext >= stop
-        return remaining, stop
-    end
-    return dt, tnext
-end
-
-@inline _fixed_rodas_grid_time(origin, dt, index) = fma(oftype(dt, index), dt, origin)
-
-@inline function _fixed_rodas_trial(integ, tf)
-    _advance_tstops!(integ)
-    t = integ.t
-    stop = oftype(t, _next_stop(integ, tf))
-    dt = integ.dt
-    grid_next = _fixed_rodas_grid_time(integ.grid_origin, dt, integ.grid_index + 1)
-    tnext = t + dt
-    # Use the integer grid to decide when to land, even if repeated addition drifts.
-    if grid_next >= stop
-        return (tnext == stop ? dt : stop - t), stop, stop
-    elseif tnext >= stop || tnext <= t
-        return grid_next - t, grid_next, stop
-    end
-    return dt, tnext, stop
-end
-
-@inline function _finish_fixed_rodas_step!(integ, tnext, stop)
-    if integ.t != tnext || tnext == stop
-        integ.grid_origin = integ.t
-        integ.grid_index = 0
-    else
-        integ.grid_index += 1
-    end
-    _advance_tstops!(integ)
-    return nothing
-end
-
-@inline function _usable_rodas_trial(t, dt, tnext, stop)
-    return isfinite(dt) && tnext > t && dt > zero(dt) &&
-        dt >= min(oftype(dt, 1.0f-14), stop - t)
-end
-
-@inline _rodas_trial_rhs(f, u, p, t) = all(isfinite, u) ? f(u, p, t) : u
-
-@inline _interpolation_dt(integ) = integ.dt
-@inline _interpolation_dt(integ::Union{GPURodas3I, GPURodas4I}) = integ.dtstep
+@inline _interpolation_dt(integrator) = integrator.dt
+@inline _interpolation_dt(integrator::GPURodas3I) = integrator.dtstep
 
 @inline function savevalues!(
         integrator::SciMLBase.AbstractODEIntegrator{
@@ -111,7 +55,7 @@ end
             T,
         }, ts,
         us,
-        force = false, save_until = integrator.t
+        force = false
     ) where {AlgType <: GPUODEAlgorithm, IIP, S, T}
     saved, savedexactly = false, false
 
@@ -119,10 +63,6 @@ end
     save_everystep = integrator.save_everystep
 
     if saveat === nothing && save_everystep
-        if integrator isa Union{GPURodas3I, GPURodas4I} && integrator.step_idx > length(ts)
-            integrator.retcode = ReturnCode.MaxIters
-            return false, false
-        end
         saved = true
         savedexactly = true
         @inbounds us[integrator.step_idx] = integrator.u
@@ -132,7 +72,7 @@ end
         saved = true
         savedexactly = true
         dt = _interpolation_dt(integrator)
-        while integrator.cur_t <= length(saveat) && saveat[integrator.cur_t] <= save_until
+        while integrator.cur_t <= length(saveat) && saveat[integrator.cur_t] <= integrator.t
             savet = saveat[integrator.cur_t]
             Θ = (savet - integrator.tprev) / dt
             @inbounds us[integrator.cur_t] = _ode_interpolant(
@@ -297,10 +237,9 @@ end
         error("Current interpolant only works between tprev and t")
     elseif t != integrator.t
         integrator.u = integrator(t)
-        if !(integrator isa Union{GPURodas3I, GPURodas4I})
-            integrator.step_idx -= Int(round((integrator.t - t) / integrator.dt))
-        end
+        integrator.step_idx -= Int(round((integrator.t - t) / integrator.dt))
         integrator.t = t
+        #integrator.dt = integrator.t - integrator.tprev
     end
 end
 @inline function DiffEqBase.change_t_via_interpolation!(
@@ -334,9 +273,6 @@ end
         cb_time, prev_sign, event_idx, ts,
         us
     ) where {AlgType <: GPUODEAlgorithm, IIP, S, T}
-    if integrator.saveat !== nothing
-        savevalues!(integrator, ts, us, false, cb_time)
-    end
     DiffEqBase.change_t_via_interpolation!(integrator, cb_time)
 
     # The new absolute-time callback handling can leave dtnew ≈ 0 when
@@ -350,9 +286,9 @@ end
         )
     end
 
-    if integrator.saveat === nothing
-        savevalues!(integrator, ts, us)
-    end
+    # handle saveat
+    _, savedexactly = savevalues!(integrator, ts, us)
+    saved_in_cb = true
 
     integrator.u_modified = true
 
@@ -370,7 +306,7 @@ end
         end
     end
 
-    return true, true
+    return true, saved_in_cb
 end
 
 @inline function handle_callbacks!(
@@ -416,14 +352,14 @@ end
     end
     if !(discrete_callbacks isa Tuple{})
         discrete_modified,
-            saved_in_discrete_cb = apply_discrete_callback!(
+            saved_in_cb = apply_discrete_callback!(
             integrator, ts, us,
             discrete_callbacks...
         )
-        return continuous_modified || discrete_modified, saved_in_cb || saved_in_discrete_cb
+        return discrete_modified, saved_in_cb
     end
 
-    return continuous_modified, saved_in_cb
+    return false, saved_in_cb
 end
 
 @inline function gpu_find_root(f, tup, rootfind)
@@ -509,7 +445,7 @@ end
         # If there was a previous event, nudge tprev on the right
         # side of the root (if necessary) to avoid repeat detection
         if abs(bottom_condition - integrator.last_event_error) <= callback.abstol
-            bottom_t = integrator.tprev + _interpolation_dt(integrator) * callback.repeat_nudge
+            bottom_t = integrator.tprev + integrator.dt * callback.repeat_nudge
             bottom_condition = DiffEqBase.get_condition(integrator, callback, bottom_t)
         end
     end

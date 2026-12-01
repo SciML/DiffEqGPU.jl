@@ -2,7 +2,7 @@
     vectorized_solve(
         probs, prob::Union{ODEProblem, SDEProblem}, alg; dt,
         saveat = nothing, save_everystep = true, debug = false,
-        callback = CallbackSet(nothing), tstops = nothing, return_counts = false
+        callback = CallbackSet(nothing), tstops = nothing
     )
 
 Run a fixed-step `EnsembleGPUKernel` solve on a batch of compatible problems. This is a
@@ -30,16 +30,11 @@ instead of a collection of `EnsembleSolution`s.
     interface.
   - `callback`: a GPU-compatible callback set. The default is `CallbackSet(nothing)`.
   - `tstops`: optional additional stopping times.
-  - `return_counts`: for fixed GPURodas3, GPURodas4, and GPURodas42 ODE solves,
-    also return the number of valid rows in each column. This is useful when
-    continuous callbacks produce different histories across trajectories.
 
 # Returns
 
 A pair `(ts, us)`. `ts` contains the saved times and `us` contains the corresponding
 states, with one batch trajectory per column. The arrays remain on the selected backend.
-With `return_counts = true`, the return value is `(ts, us, counts)`, where `counts`
-is a host vector. Only the first `counts[i]` rows of column `i` are saved samples.
 
 # Throws
 
@@ -85,63 +80,11 @@ _init_time_matrix!(ts::Array, t0) = fill!(ts, t0)
 
 function vectorized_solve(
         probs, prob::ODEProblem, alg;
-        return_counts::Bool = false, saveat = nothing, save_everystep = true,
-        callback = CallbackSet(nothing), kwargs...
-    )
-    fixed_rodas = _fixed_rodas(alg)
-    return_counts && !fixed_rodas &&
-        throw(ArgumentError("return_counts requires a fixed Rodas3, Rodas4, or Rodas42 solve"))
-    padded_history = fixed_rodas && saveat === nothing && save_everystep && !isempty(callback.continuous_callbacks)
-    options = (; saveat, save_everystep, callback, kwargs...)
-    if return_counts || padded_history
-        ts, us, status = _vectorized_solve(probs, prob, alg, Val(true); options...)
-        counts = last.(_kernel_transfer(CPU(), status))
-        if padded_history
-            rows = maximum(counts; init = 0)
-            if rows < size(ts, 1)
-                ts = ts[1:rows, :]
-                us = us[1:rows, :]
-            end
-        end
-        return return_counts ? (ts, us, counts) : (ts, us)
-    end
-    return _vectorized_solve(probs, prob, alg, Val(false); options...)
-end
-
-_fixed_rodas(alg) = alg isa Union{GPURodas3, GPURodas4, GPURodas42}
-_adaptive_rodas(alg) = _fixed_rodas(alg) || alg isa GPURodas5P
-
-function _fixed_rodas_segment_steps(origin, stop, dt)
-    n = floor(Int, (stop - origin) / dt)
-    while n > 0 && _fixed_rodas_grid_time(origin, dt, n - 1) >= stop
-        n -= 1
-    end
-    return n + (_fixed_rodas_grid_time(origin, dt, n) < stop)
-end
-
-function _fixed_rodas_history_length(tspan, dt, tstops)
-    origin, tf = tspan
-    len = 1
-    if tstops !== nothing
-        stops = tstops isa AbstractArray && !(tstops isa Array) ? Array(tstops) : tstops
-        for raw_stop in stops
-            stop = oftype(origin, raw_stop)
-            stop >= tf && break
-            stop <= origin && continue
-            len += _fixed_rodas_segment_steps(origin, stop, dt)
-            origin = stop
-        end
-    end
-    return len + _fixed_rodas_segment_steps(origin, tf, dt)
-end
-
-function _vectorized_solve(
-        probs, prob::ODEProblem, alg, ::Val{track};
         dt, saveat = nothing,
         save_everystep = true,
         debug = false, callback = CallbackSet(nothing), tstops = nothing,
         kwargs...
-    ) where {track}
+    )
     backend = get_backend(probs)
     backend = maybe_prefer_blocks(backend)
 
@@ -150,19 +93,11 @@ function _vectorized_solve(
     saveat_converted = nothing
 
     if saveat === nothing
-        padded_history = false
         if save_everystep
-            if _fixed_rodas(alg)
-                len = _fixed_rodas_history_length(prob.tspan, dt, tstops)
-                # Reserve room for clipped steps from continuous events.
-                padded_history = !isempty(callback.continuous_callbacks)
-                padded_history && (len += len - 1)
-            else
-                timeseries = prob.tspan[1]:dt:prob.tspan[2]
-                len = length(timeseries)
-                if tstops !== nothing
-                    len += length(tstops) - count(x -> x in tstops, timeseries)
-                end
+            timeseries = prob.tspan[1]:dt:prob.tspan[2]
+            len = length(timeseries)
+            if tstops !== nothing
+                len += length(tstops) - count(x -> x in tstops, timeseries)
             end
         else
             len = 2
@@ -170,7 +105,6 @@ function _vectorized_solve(
         ts = allocate(backend, typeof(dt), (len, length(probs)))
         _init_time_matrix!(ts, prob.tspan[1])
         us = allocate(backend, typeof(prob.u0), (len, length(probs)))
-        padded_history && fill!(us, prob.u0)
     else
         Tt = eltype(prob.tspan)
         saveat_converted = if saveat isa AbstractRange
@@ -193,7 +127,6 @@ function _vectorized_solve(
     end
 
     tstops = adapt(backend, tstops)
-    status = track ? allocate(backend, Tuple{ReturnCode.T, Int}, length(probs)) : nothing
 
     if backend isa CPU
         @warn "Running the kernel on CPU"
@@ -201,11 +134,11 @@ function _vectorized_solve(
 
     ode_solve_kernel(backend)(
         probs, alg, us, ts, _pack_kernel_scalar(backend, dt), callback, tstops,
-        saveat_converted, Val(save_everystep), status;
+        saveat_converted, Val(save_everystep);
         ndrange = length(probs)
     )
 
-    return track ? (ts, us, status) : (ts, us)
+    return ts, us
 end
 
 # SDEProblems over GPU cannot support u0 as a Number type, because GPU kernels compiled only through u0 being StaticArrays
@@ -321,8 +254,6 @@ column. The arrays remain on the selected backend.
 
 An `ArgumentError` or `MethodError` can be raised when the batch, problem, algorithm, or
 callback is not compatible with adaptive GPU kernel execution.
-Adaptive Rodas solves throw `dt<dtmin` on the host if a trajectory reaches the
-minimum step size.
 
 # Examples
 
@@ -334,24 +265,14 @@ ts, us = DiffEqGPU.vectorized_asolve(
 """
 function vectorized_asolve end
 
-function vectorized_asolve(probs, prob::ODEProblem, alg; kwargs...)
-    if _adaptive_rodas(alg)
-        ts, us, status = _vectorized_asolve(probs, prob, alg, Val(true); kwargs...)
-        any(entry -> first(entry) == ReturnCode.DtLessThanMin, _kernel_transfer(CPU(), status)) &&
-            error("dt<dtmin")
-        return ts, us
-    end
-    return _vectorized_asolve(probs, prob, alg, Val(false); kwargs...)
-end
-
-function _vectorized_asolve(
-        probs, prob::ODEProblem, alg, ::Val{track};
+function vectorized_asolve(
+        probs, prob::ODEProblem, alg;
         dt = 0.1f0, saveat = nothing,
         save_everystep = false,
         abstol = 1.0f-6, reltol = 1.0f-3,
         debug = false, callback = CallbackSet(nothing), tstops = nothing,
         kwargs...
-    ) where {track}
+    )
 
     backend = get_backend(probs)
     backend = maybe_prefer_blocks(backend)
@@ -401,7 +322,6 @@ function _vectorized_asolve(
 
     prob = convert(ImmutableODEProblem, prob)
     dt = convert(eltype(prob.tspan), dt)
-    _adaptive_rodas(alg) && dt < oftype(dt, 1.0f-14) && error("dt<dtmin")
 
     if saveat_converted === nothing
         if save_everystep
@@ -421,7 +341,6 @@ function _vectorized_asolve(
     us = adapt(backend, us)
     ts = adapt(backend, ts)
     tstops = adapt(backend, tstops)
-    status = track ? allocate(backend, Tuple{ReturnCode.T, Int}, length(probs)) : nothing
 
     if saveat_converted !== nothing
         saveat_converted = adapt(backend, saveat_converted)
@@ -433,11 +352,11 @@ function _vectorized_asolve(
     ode_asolve_kernel(backend)(
         probs, alg, us, ts, _pack_kernel_scalar(backend, dt), callback, tstops,
         _pack_kernel_scalar(backend, abstol), _pack_kernel_scalar(backend, reltol),
-        saveat_converted, Val(save_everystep), status;
+        saveat_converted, Val(save_everystep);
         ndrange = length(probs)
     )
 
-    return track ? (ts, us, status) : (ts, us)
+    return ts, us
 end
 
 function vectorized_asolve(

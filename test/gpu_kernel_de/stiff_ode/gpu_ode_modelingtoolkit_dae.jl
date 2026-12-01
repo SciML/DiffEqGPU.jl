@@ -55,11 +55,6 @@ f = SciMLBase.ODEFunction(dae_f, mass_matrix = mm, jac = dae_jac)
 prob = SciMLBase.ODEProblem{false}(f, u0, tspan)
 monteprob = SciMLBase.EnsembleProblem(prob, safetycopy = false)
 
-# The constraint gives u₂ = 1 - u₁, so u₁′ = 10⁴ - (10⁴ + 0.04)u₁.
-dae_rate = 1.0e4 + 0.04
-dae_steady_state = 1.0e4 / dae_rate
-dae_terminal_u1 = dae_steady_state + (u0[1] - dae_steady_state) * exp(-dae_rate * tspan[end])
-
 @testset "GPURosenbrock23 DAE" begin
     sol = solve(
         monteprob, GPURosenbrock23(), EnsembleGPUKernel(backend),
@@ -83,8 +78,6 @@ end
     @test length(sol.u) == 2
     @test !any(isnan, sol.u[1].u[end])
     @test abs(sol.u[1].u[end][1] + sol.u[1].u[end][2] - 1.0f0) < 0.01f0
-    @test sol.u[1].t[end] == tspan[end]
-    @test sol.u[1].u[end][1] ≈ dae_terminal_u1 atol = 1.0e-6 rtol = 0
 end
 
 @testset "GPURodas4 DAE" begin
@@ -109,8 +102,6 @@ end
     @test length(sol.u) == 2
     @test !any(isnan, sol.u[1].u[end])
     @test abs(sol.u[1].u[end][1] + sol.u[1].u[end][2] - 1.0f0) < 0.01f0
-    @test sol.u[1].t[end] == tspan[end]
-    @test sol.u[1].u[end][1] ≈ dae_terminal_u1 atol = 1.0e-6 rtol = 0
 end
 
 @testset "GPURodas5P DAE" begin

@@ -1,11 +1,8 @@
-@inline function _rodas_step_endpoint(Θ, dt, tprev)
-    # Reconstruct the normalized endpoint in case time addition rounded.
-    return isone(Θ) || Θ == ((tprev + dt) - tprev) / dt
-end
-
 @inline function _ode_interpolant(Θ, dt, y₀, integ::Union{GPURodas3I, GPUARodas3I})
     iszero(Θ) && return y₀
-    _rodas_step_endpoint(Θ, dt, integ.tprev) && return integ.u
+    # Reconstruct the normalized endpoint in case time addition rounded.
+    Θend = ((integ.tprev + dt) - integ.tprev) / dt
+    (isone(Θ) || Θ == Θend) && return integ.u
 
     # The stage cache holds f at the endpoints. Hermite needs u′, where M * u′ = f.
     k1, k2 = _rodas3_endpoint_slopes(integ.f.mass_matrix, integ.k1, integ.k2)
@@ -35,7 +32,6 @@ end
         T <:
         Union{GPURodas4I, GPUARodas4I},
     }
-    _rodas_step_endpoint(Θ, dt, integ.tprev) && return integ.u
     Θ1 = 1 - Θ
     y₁ = integ.u
     return Θ1 * y₀ + Θ * (y₁ + Θ1 * (integ.k1 + Θ * integ.k2))

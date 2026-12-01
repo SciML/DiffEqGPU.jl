@@ -252,22 +252,18 @@ function _prepare_kernel_problems(ensembleprob, backend, I, sim_seeds, rng_func:
     return probs, adapted_probs
 end
 
-@inline function _kernel_solution(prob, alg, ts, us, i, status)
+@inline function _kernel_solution(prob, alg, ts, us, i)
     times = @view ts[:, i]
     states = @view us[:, i]
-    retcode, sol_idx = status === nothing ? (ReturnCode.Default, 0) : status[i]
-    if retcode == ReturnCode.Default
-        sol_idx = findlast(x -> x != prob.tspan[1], times)
-        if sol_idx === nothing
-            @error "No solution found" tspan = prob.tspan[1] times
-            error("Batch solve failed")
-        end
-        retcode = sol_idx != length(times) ? ReturnCode.Terminated : ReturnCode.Success
+    sol_idx = findlast(x -> x != prob.tspan[1], times)
+    if sol_idx === nothing
+        @error "No solution found" tspan = prob.tspan[1] times
+        error("Batch solve failed")
     end
     return SciMLBase.build_solution(
         prob, alg, @view(times[1:sol_idx]), @view(states[1:sol_idx]);
         k = nothing, stats = nothing, calculate_error = false,
-        retcode
+        retcode = sol_idx != length(times) ? ReturnCode.Terminated : ReturnCode.Success
     )
 end
 
@@ -323,7 +319,7 @@ function batch_solve(
 
         _saveat = get(_unwrap_kernel_host(kernel_probs[1]).kwargs, :saveat, nothing)
         saveat = _saveat === nothing ? get(kwargs, :saveat, nothing) : _saveat
-        solts, kernel_solus, status = batch_solve_up_kernel(
+        solts, kernel_solus = batch_solve_up_kernel(
             ensembleprob, kernel_probs, adapted_kernel_probs, alg, ensemblealg, I,
             adaptive; saveat, kwargs...
         )
@@ -331,7 +327,7 @@ function batch_solve(
             begin
                 ensembleprob.output_func(
                     _kernel_solution(
-                        _unwrap_kernel_host(kernel_probs[i]), alg, solts, kernel_solus, i, status
+                        _unwrap_kernel_host(kernel_probs[i]), alg, solts, kernel_solus, i
                     ),
                     _make_ensemble_context(I[i], sim_seeds, rng_func, master_rng)
                 )[1]
@@ -444,21 +440,10 @@ function batch_solve_up_kernel(
     dev = ensemblealg.dev
     probs = _kernel_transfer(dev, adapted_probs)
 
-    status = nothing
-    if adaptive && _adaptive_rodas(alg)
-        ts, us, status = _vectorized_asolve(
-            probs, ensembleprob.prob, alg, Val(true);
-            kwargs..., callback = _callback
-        )
-    elseif adaptive
+    if adaptive
         ts,
             us = vectorized_asolve(
             probs, ensembleprob.prob, alg;
-            kwargs..., callback = _callback
-        )
-    elseif _fixed_rodas(alg)
-        ts, us, status = _vectorized_solve(
-            probs, ensembleprob.prob, alg, Val(true);
             kwargs..., callback = _callback
         )
     else
@@ -470,7 +455,7 @@ function batch_solve_up_kernel(
     end
     solus = _kernel_transfer(CPU(), us)
     solts = _kernel_transfer(CPU(), ts)
-    return solts, solus, status === nothing ? nothing : _kernel_transfer(CPU(), status)
+    return (solts, solus)
 end
 
 function batch_solve_up(ensembleprob, probs, alg, ensemblealg, I, u0, p; kwargs...)

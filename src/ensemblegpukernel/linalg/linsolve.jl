@@ -5,21 +5,6 @@
     return _linear_solve(Size(A), Size(b), A, b)
 end
 
-# Adaptive Rodas trials can retry a singular stage matrix. Keep the small
-# direct solves and reuse the checked factor across stages for larger systems.
-@inline function _rodas_trial_factor(W::StaticMatrix{N, N}) where {N}
-    if N <= 3
-        d = det(W)
-        return W, isfinite(d) && !iszero(d)
-    end
-    factor = static_lu(W; check = false)
-    upper = parent(factor.U)
-    return factor, all(isfinite, upper) && _first_zero_on_diagonal(upper) == 0
-end
-
-@inline _rodas_trial_solve(W::StaticMatrix, b) = linear_solve(W, b)
-@inline _rodas_trial_solve(factor::LU, b) = @inbounds factor.U \ (factor.L \ b[factor.p])
-
 @inline function _linear_solve(
         ::Size{(1, 1)},
         ::Size{(1,)},

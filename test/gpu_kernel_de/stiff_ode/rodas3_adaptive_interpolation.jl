@@ -1,4 +1,8 @@
-using DiffEqGPU, KernelAbstractions, SciMLBase, StaticArrays, Test
+using DiffEqGPU, SciMLBase, StaticArrays, Test
+
+include("../../utils.jl")
+
+const rodas3_backend = EnsembleGPUKernel(backend, 0.0)
 
 @testset "GPURodas3 adaptive error estimate" begin
     f = ODEFunction{false}((u, p, t) -> SA[-u[1], -100 * u[2]])
@@ -25,7 +29,7 @@ end
     prob = ODEProblem(f, SA[0.0], (0.0, 0.5))
     save_time = 0.125
     sol = solve(
-        EnsembleProblem(prob), GPURodas3(), EnsembleGPUKernel(CPU(), 0.0);
+        EnsembleProblem(prob), GPURodas3(), rodas3_backend;
         trajectories = 2, adaptive, dt = 0.5, saveat = [save_time],
         abstol = 1.0e-5, reltol = 1.0e-5
     )
@@ -56,4 +60,53 @@ end
     @test endpoint ≈ SA[integ.t, integ.t]
     @test endpoint[1] - endpoint[2] ≈ 0.0 atol = 1.0e-12
     @test_throws "GPURodas3 off-grid interpolation requires a nonsingular mass matrix" integ(integ.t / 2)
+end
+
+@testset "GPURodas3 saves in a step shortened at a stop (adaptive = $adaptive)" for adaptive in (false, true)
+    f = ODEFunction{false}((u, p, t) -> SA[2.0]; mass_matrix = SA[2.0;;])
+    prob = ODEProblem(f, SA[0.0], (0.0, 0.5))
+    saveat = [0.125, 0.25, 0.5]
+    sol = solve(
+        EnsembleProblem(prob), GPURodas3(), rodas3_backend;
+        trajectories = 2, adaptive, dt = 0.375, tstops = [0.25], saveat
+    )
+    for trajectory in sol.u
+        @test trajectory.t == saveat
+        @test only.(trajectory.u) ≈ saveat atol = 1.0e-12
+    end
+end
+
+@testset "GPURodas3 saves in an adaptive step shortened at the final time" begin
+    prob = ODEProblem((u, p, t) -> SA[1.0], SA[0.0], (0.0, 0.0625))
+    saveat = [0.03125, 0.0625]
+    sol = solve(
+        EnsembleProblem(prob), GPURodas3(), rodas3_backend;
+        trajectories = 2, adaptive = true, dt = 0.125, saveat
+    )
+    for trajectory in sol.u
+        @test trajectory.t == saveat
+        @test only.(trajectory.u) ≈ saveat atol = 1.0e-12
+    end
+
+    endpoints = solve(
+        EnsembleProblem(prob), GPURodas3(), rodas3_backend;
+        trajectories = 2, adaptive = true, dt = 0.125, save_everystep = false
+    )
+    for trajectory in endpoints.u
+        @test trajectory.t == [0.0, 0.0625]
+        @test only(trajectory.u[end]) ≈ 0.0625 atol = 1.0e-12
+    end
+end
+
+@testset "GPURodas3 saves a shortened step endpoint with a singular mass matrix" begin
+    f = ODEFunction{false}((u, p, t) -> SA[1.0, u[1] - u[2]]; mass_matrix = SA[1.0 0.0; 0.0 0.0])
+    prob = ODEProblem(f, SA[0.0, 0.0], (0.0, 0.25))
+    sol = solve(
+        EnsembleProblem(prob), GPURodas3(), rodas3_backend;
+        trajectories = 2, adaptive = false, dt = 0.5, tstops = [0.25], saveat = [0.25]
+    )
+    for trajectory in sol.u
+        @test trajectory.t == [0.25]
+        @test only(trajectory.u) ≈ SA[0.25, 0.25] atol = 1.0e-12
+    end
 end
