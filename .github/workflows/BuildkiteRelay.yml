@@ -15,6 +15,6 @@ permissions:
   statuses: write
 jobs:
   relay:
-    uses: JuliaCI/buildkite-pr-relay/.github/workflows/relay.yml@v2
+    uses: JuliaCI/buildkite-pr-relay/.github/workflows/relay.yml@3540b0e1cb2b55836879ab251d02734167928838
     with:
       pipeline: diffeqgpu-dot-jl

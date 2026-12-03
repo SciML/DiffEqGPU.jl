@@ -27,6 +27,9 @@ if GROUP == "Enzyme"
 end
 
 if GROUP == "QA"
+    @safetestset "Buildkite relay workflow" begin
+        include("qa/buildkite_relay.jl")
+    end
     import Pkg
     Pkg.activate(joinpath(@__DIR__, "qa"))
     Pkg.develop(Pkg.PackageSpec(path = dirname(@__DIR__)))
