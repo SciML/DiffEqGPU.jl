@@ -235,6 +235,8 @@ include("ensemblegpukernel/tableaus/kvaerno_tableaus.jl")
 
 include("utils.jl")
 include("algorithms.jl")
+include("ensemblegpuarray/ordinary_batch.jl")
+include("ensemblegpuarray/ordinary_batch_device.jl")
 include("solve.jl")
 export EnsembleProblem, EnsembleSolution, EnsembleSerial, EnsembleThreads,
     EnsembleDistributed
