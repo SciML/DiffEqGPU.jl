@@ -331,13 +331,13 @@ function batch_solve(
         )
         [
             begin
-                    ensembleprob.output_func(
-                        _kernel_solution(
-                            _unwrap_kernel_host(kernel_probs[i]), alg, solts, kernel_solus, i
-                        ),
-                        _make_ensemble_context(I[i], sim_seeds, rng_func, master_rng)
-                    )[1]
-                end
+                ensembleprob.output_func(
+                    _kernel_solution(
+                        _unwrap_kernel_host(kernel_probs[i]), alg, solts, kernel_solus, i
+                    ),
+                    _make_ensemble_context(I[i], sim_seeds, rng_func, master_rng)
+                )[1]
+            end
                 for i in eachindex(kernel_probs)
         ]
     else
