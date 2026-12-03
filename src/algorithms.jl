@@ -43,6 +43,27 @@ right-hand side cannot be compiled into one fused `EnsembleGPUKernel` solve.
     two-argument constructor stores this value as a `Float64`; the one-argument constructor
     defaults to `0.2`.
 
+# Independent adaptive ODE solves
+
+Pass `independent_adaptivity = true` to `solve` with `Tsit5()` or `Rodas5P()`
+from OrdinaryDiffEq. Each batch uses a single integrator with one physical clock,
+step size, error estimate, and accept/reject decision per state column. All columns
+use the selected backend, including the dense factorizations for `Rodas5P()`.
+
+```julia
+sol = solve(
+    ensemble_prob, Rodas5P(), EnsembleGPUArray(backend);
+    trajectories = 1000, batch_size = 128, independent_adaptivity = true, saveat = 0.1
+)
+```
+
+Use plain ODEs with floating-point vector states of a common length, common
+GPU-compatible functions, and read-only parameter data. `Rodas5P()` requires an
+identity mass matrix and analytic `jac` and `tgrad` functions. Each trajectory may
+have its own time span. The `dt` option accepts a scalar or one initial step size
+per trajectory. Specify `callback = nothing` and `dense = false`. Requested
+`saveat` times are step endpoints, and saved states are returned on the host.
+
 # Returns
 
 An `EnsembleGPUArray` algorithm selector.

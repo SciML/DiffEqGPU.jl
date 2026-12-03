@@ -201,6 +201,8 @@ include("ensemblegpuarray/callbacks.jl")
 include("ensemblegpuarray/kernels.jl")
 include("ensemblegpuarray/problem_generation.jl")
 include("ensemblegpuarray/lowerlevel_solve.jl")
+include("ensemblegpuarray/vector_time_device.jl")
+include("ensemblegpuarray/vector_time.jl")
 
 include("ensemblegpukernel/callbacks.jl")
 include("ensemblegpukernel/lowerlevel_solve.jl")
