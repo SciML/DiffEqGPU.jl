@@ -26,9 +26,9 @@ struct EnsembleCPUArray <: EnsembleArrayAlgorithm end
 """
     EnsembleGPUArray(backend, cpu_offload = 0.2)
 
-An `EnsembleArrayAlgorithm` that uses one kernel per trajectory while storing the
-trajectories in a batched array. This is the appropriate choice when the ODE solver or
-right-hand side cannot be compiled into one fused `EnsembleGPUKernel` solve.
+An `EnsembleArrayAlgorithm` that stores trajectories in batched arrays and evaluates
+them in parallel. This is the appropriate choice when the ODE solver or right-hand side
+cannot be compiled into one fused `EnsembleGPUKernel` solve.
 
 # Fields
 
@@ -51,6 +51,28 @@ An `EnsembleGPUArray` algorithm selector.
 
 The constructor itself does not validate backend support. Unsupported right-hand sides,
 callbacks, or solver combinations throw when the ensemble is solved.
+
+# Independent adaptive ODE solves
+
+Use [`GPUTsit5`](@ref) as the solver to give each trajectory its own adaptive timestep
+and error controller. The trajectories can have different physical time spans and
+initial timesteps. The state must be a nonempty floating-point vector with a common
+length and element type across trajectories. The right-hand side receives a column
+view of the state and can write into a derivative view or return a GPU-compatible vector.
+
+```julia
+sol = solve(
+    ensemble_prob, GPUTsit5(), EnsembleGPUArray(backend);
+    trajectories = 10_000, abstol = 1.0e-6, reltol = 1.0e-3, saveat = 0.1
+)
+```
+
+This mode runs all trajectories on the selected backend and supports explicit ODEs,
+scalar tolerances, step-size bounds, and `saveat` or `save_everystep` output. Device
+storage for `saveat` is sized to the longest sample grid in each batch. To save only
+the endpoints, pass `save_everystep = false`. For callbacks, `tstops`, or dense
+solution objects, use a compatible OrdinaryDiffEq solver with `EnsembleGPUArray`.
+Those solves use one adaptive controller per array batch.
 
 # Limitations
 

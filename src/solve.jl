@@ -9,13 +9,21 @@ function SciMLBase.__solve(
             EnsembleKernelAlgorithm,
         };
         trajectories, batch_size = trajectories,
-        unstable_check = (dt, u, p, t) -> false, adaptive = true,
+        unstable_check = nothing, adaptive = true,
         seed = nothing,
         rng = nothing,
         rng_func = SciMLBase.default_rng_func,
         kwargs...
     )
-    if trajectories == 1
+    independent = independent_adaptive_array(alg, ensemblealg)
+    if independent
+        adaptive || throw(ArgumentError("GPUTsit5 with EnsembleGPUArray requires adaptive = true."))
+        unstable_check === nothing || throw(ArgumentError("Independent adaptive stepping does not support unstable_check."))
+    else
+        unstable_check = something(unstable_check, (dt, u, p, t) -> false)
+    end
+
+    if trajectories == 1 && !independent
         return SciMLBase.__solve(
             ensembleprob, alg, EnsembleSerial(); trajectories = 1,
             seed, rng, rng_func, kwargs...
@@ -34,7 +42,7 @@ function SciMLBase.__solve(
         master_rng = rng,
     )
 
-    cpu_trajectories = (
+    cpu_trajectories = !independent && (
             (
                 ensemblealg isa EnsembleGPUArray ||
                 ensemblealg isa EnsembleGPUKernel
@@ -103,7 +111,9 @@ function SciMLBase.__solve(
     end
 
     converged::Bool = false
-    u = ensembleprob.u_init === nothing ?
+    u = if ensembleprob.reduction === SciMLBase.DEFAULT_REDUCTION
+        nothing
+    elseif ensembleprob.u_init === nothing
         similar(
             batch_solve(
                 ensembleprob, alg, ensemblealg, 1:batch_size, adaptive;
@@ -111,8 +121,10 @@ function SciMLBase.__solve(
                 unstable_check, kwargs...
             ),
             0
-        ) :
+        )
+    else
         ensembleprob.u_init
+    end
 
     if nprocs() == 1
         # While pmap works, this makes much better error messages.
@@ -344,6 +356,13 @@ function batch_solve(
             probs = map(I) do i
                 ctx = _make_ensemble_context(i, sim_seeds, rng_func, master_rng)
                 ensembleprob.prob_func(ensembleprob.prob, ctx)
+            end
+        end
+        if independent_adaptive_array(alg, ensemblealg)
+            sols = solve_independent_tsit5(probs, alg, ensemblealg.backend; kwargs...)
+            return map(eachindex(sols)) do i
+                ctx = _make_ensemble_context(I[i], sim_seeds, rng_func, master_rng)
+                ensembleprob.output_func(sols[i], ctx)[1]
             end
         end
         u0 = _hcat_batch([Array(probs[i].u0) for i in 1:length(I)])
