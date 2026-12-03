@@ -1,5 +1,5 @@
 # Default: Hermite Interpolation
-@inline @muladd function _ode_interpolant(
+@inline function _ode_interpolant(
         Θ, dt, y₀,
         integ::SciMLBase.AbstractODEIntegrator{
             AlgType,
@@ -12,9 +12,10 @@
         S,
         T,
     }
-    y₁ = integ.u
-    k1 = integ.k1
-    k2 = integ.k2
+    return _hermite_interpolant(Θ, dt, y₀, integ.u, integ.k1, integ.k2)
+end
+
+@inline @muladd function _hermite_interpolant(Θ, dt, y₀, y₁, k1, k2)
     out = (1 - Θ) * y₀ + Θ * y₁ +
         Θ * (Θ - 1) * ((1 - 2Θ) * (y₁ - y₀) + (Θ - 1) * dt * k1 + Θ * dt * k2)
     return out

@@ -1,3 +1,30 @@
+@inline function _ode_interpolant(Θ, dt, y₀, integ::Union{GPURodas3I, GPUARodas3I})
+    iszero(Θ) && return y₀
+    # Reconstruct the normalized endpoint in case time addition rounded.
+    Θend = ((integ.tprev + dt) - integ.tprev) / dt
+    (isone(Θ) || Θ == Θend) && return integ.u
+
+    # The stage cache holds f at the endpoints. Hermite needs u′, where M * u′ = f.
+    k1, k2 = _rodas3_endpoint_slopes(integ.f.mass_matrix, integ.k1, integ.k2)
+    return _hermite_interpolant(Θ, dt, y₀, integ.u, k1, k2)
+end
+
+@inline function _rodas3_endpoint_slopes(M::LinearAlgebra.UniformScaling, f₀, f₁)
+    M === I && return f₀, f₁
+    iszero(M.λ) && error("GPURodas3 off-grid interpolation requires a nonsingular mass matrix")
+    return f₀ / M.λ, f₁ / M.λ
+end
+
+@inline function _rodas3_endpoint_slopes(M, f₀, f₁)
+    factor = static_lu(M; check = false)
+    _first_zero_on_diagonal(parent(factor.U)) == 0 ||
+        error("GPURodas3 off-grid interpolation requires a nonsingular mass matrix")
+    return @inbounds (
+        factor.U \ (factor.L \ f₀[factor.p]),
+        factor.U \ (factor.L \ f₁[factor.p]),
+    )
+end
+
 @inline @muladd function _ode_interpolant(
         Θ, dt, y₀,
         integ::T
