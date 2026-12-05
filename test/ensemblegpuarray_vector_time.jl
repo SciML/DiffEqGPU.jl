@@ -2,12 +2,18 @@ using DiffEqGPU, Test
 using OrdinaryDiffEqRosenbrock: Rodas5P
 using OrdinaryDiffEqTsit5: Tsit5
 using SciMLBase: ODEFunction, ODEProblem, ReturnCode, remake, solve
+using StaticArrays: SVector
 
 include("utils.jl")
 
+function rhs_values(u, rate, t)
+    return (rate * (-u[1] + u[2] / 4) + sin(t), rate * (u[1] / 2 - 2 * u[2]) + t^2)
+end
+
+rhs(u, rate, t) = SVector(rhs_values(u, rate, t))
+
 function rhs!(du, u, rate, t)
-    du[1] = rate * (-u[1] + u[2] / 4) + sin(t)
-    du[2] = rate * (u[1] / 2 - 2 * u[2]) + t^2
+    du[1], du[2] = rhs_values(u, rate, t)
     return nothing
 end
 
@@ -31,25 +37,30 @@ const array_alg = EnsembleGPUArray(backend, 0.0)
 const rates = (1.0, 200.0, 1.0)
 const opts = (; dt = 0.125, abstol = 1.0e-8, reltol = 1.0e-6)
 
-@testset "Vector time with $(nameof(typeof(alg)))" for alg in (Tsit5(), Rodas5P())
-    ensemble = EnsembleProblem(prob; prob_func = (p, ctx) -> remake(p; p = rates[ctx.sim_id]))
+@testset "Vector time with $name" for (name, alg, problem) in (
+        ("Tsit5", Tsit5(), prob),
+        ("Rodas5P with analytic derivatives", Rodas5P(), prob),
+        ("Rodas5P with in-place RHS", Rodas5P(), ODEProblem(rhs!, prob.u0, prob.tspan, prob.p)),
+        ("Rodas5P with out-of-place RHS", Rodas5P(), ODEProblem(rhs, SVector{2}(prob.u0), prob.tspan, prob.p)),
+    )
+    ensemble = EnsembleProblem(problem; prob_func = (p, ctx) -> remake(p; p = rates[ctx.sim_id]))
     mixed = solve(
         ensemble, alg, array_alg;
         trajectories = length(rates), independent_adaptivity = true, opts...
     ).u
     singleton = only(
         solve(
-            EnsembleProblem(prob), alg, array_alg;
+            EnsembleProblem(problem), alg, array_alg;
             trajectories = 1, independent_adaptivity = true, opts...
         ).u
     )
     @test mixed[2].stats.nreject > mixed[1].stats.nreject
     @test mixed[2].stats.naccept > mixed[1].stats.naccept
     for (i, trajectory) in enumerate(mixed)
-        reference = solve(remake(prob; p = rates[i]), alg; opts...)
+        reference = solve(remake(problem; p = rates[i]), alg; opts...)
         @test trajectory.retcode == ReturnCode.Success
-        @test first(trajectory.t) == first(prob.tspan)
-        @test last(trajectory.t) == last(prob.tspan)
+        @test first(trajectory.t) == first(problem.tspan)
+        @test last(trajectory.t) == last(problem.tspan)
         @test trajectory.stats.naccept == length(trajectory.t) - 1
         @test last(trajectory.u) ≈ last(reference.u) atol = 5.0e-8 rtol = 2.0e-6
         if rates[i] == 1.0
@@ -61,8 +72,9 @@ end
 
 @testset "Vector-time samples on different physical spans" begin
     spans = ((0.0, 1.0), (0.25, 1.5), (1.0, 2.0))
+    problem = ODEProblem(rhs!, prob.u0, prob.tspan, prob.p)
     ensemble = EnsembleProblem(
-        prob; prob_func = (p, ctx) -> remake(p; p = rates[ctx.sim_id], tspan = spans[ctx.sim_id])
+        problem; prob_func = (p, ctx) -> remake(p; p = rates[ctx.sim_id], tspan = spans[ctx.sim_id])
     )
     alg = Rodas5P()
     steps = [1 / 32, 1 / 8, 1 / 64]
@@ -82,7 +94,7 @@ end
     ).u
     for (i, trajectory) in enumerate(sampled)
         span = spans[i]
-        reference = solve(remake(prob; p = rates[i], tspan = span), alg; dt = steps[i], saveat, tolerances...)
+        reference = solve(remake(problem; p = rates[i], tspan = span), alg; dt = steps[i], saveat, tolerances...)
         @test trajectory.retcode == ReturnCode.Success
         @test trajectory.t == collect(first(span):saveat:last(span))
         @test trajectory.t == reference.t

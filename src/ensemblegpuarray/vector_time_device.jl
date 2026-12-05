@@ -40,8 +40,8 @@ end
         f, ::Val{IIP}, ::Val{Kind}
     ) where {IIP, Kind}
     i = @index(Global, Linear)
+    out = vector_time_column(dest, i)
     if vector_time_active(active, i)
-        out = vector_time_column(dest, i)
         u = vector_time_column(states, i)
         p = ensemble_param(params, i)
         @inbounds t = times[i]
@@ -57,6 +57,10 @@ end
             for j in 1:length(out)
                 @inbounds out[j] = result[j]
             end
+        end
+    else
+        for j in 1:length(out)
+            @inbounds out[j] = zero(eltype(out))
         end
     end
 end
