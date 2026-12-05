@@ -65,9 +65,28 @@ function column_rhs(f::SciMLBase.DynamicalODEFunction, u0)
     return DynamicalColumnRHS{SciMLBase.isinplace(f)}(f.f1, f.f2, length(u0.x[1]))
 end
 
-# `DynamicalColumnRHS` always writes into `du`, so it runs in the in-place kernel
+# Every column is split where the first trajectory's state is, and the batched
+# `ODEFunction` has no mass matrix, so reject batches that would be solved wrongly.
+function check_array_batch(probs)
+    first(probs).f isa SciMLBase.DynamicalODEFunction || return nothing
+    n = length(first(probs).u0.x[1])
+    for prob in probs
+        if length(prob.u0.x[1]) != n
+            throw(ArgumentError("array ensembles need the same length of `v` in every trajectory of a dynamical problem, got $n and $(length(prob.u0.x[1]))"))
+        end
+        if prob.f.mass_matrix != I
+            throw(ArgumentError("array ensembles don't support mass matrices for dynamical problems, only the identity"))
+        end
+    end
+    return nothing
+end
+
+# `DynamicalColumnRHS` always writes into `du`, so it runs in an in-place kernel. That
+# kernel leaves `u` writable: on the CPU, `@Const` wraps it in `Base.Experimental.Const`,
+# and broadcasting from a view of that (like the `du .= v` of a `SecondOrderODEProblem`)
+# throws a `MethodError` in Base's aliasing check.
 column_kernel(f, prob) = DiffEqBase.isinplace(prob) ? gpu_kernel : gpu_kernel_oop
-column_kernel(::DynamicalColumnRHS, prob) = gpu_kernel
+column_kernel(::DynamicalColumnRHS, prob) = dynamical_kernel
 
 function generate_problem(
         prob::SciMLBase.AbstractODEProblem,

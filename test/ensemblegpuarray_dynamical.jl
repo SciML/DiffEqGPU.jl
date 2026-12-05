@@ -1,7 +1,9 @@
 using DiffEqGPU, StaticArrays
 using OrdinaryDiffEq: Tsit5
-using SciMLBase: DynamicalODEProblem, SecondOrderODEProblem, EnsembleProblem,
-    EnsembleSerial, remake, solve
+using OrdinaryDiffEqRosenbrock: Rosenbrock23
+using SciMLBase: DynamicalODEFunction, DynamicalODEProblem, SecondOrderODEProblem,
+    EnsembleProblem, EnsembleSerial, ReturnCode, remake, solve
+using LinearAlgebra: Diagonal
 using Test
 
 include("utils.jl")
@@ -45,6 +47,8 @@ cpu_probs = [
 # allocation-free right-hand sides that also compile for GPUs
 probs = [
     "DynamicalODEProblem iip" => DynamicalODEProblem{true}(dv!, dx!, v0, x0, tspan, Float32[1]),
+    # the built-in `du .= v` for `u`
+    "SecondOrderODEProblem iip" => SecondOrderODEProblem{true}(dv!, v0, x0, tspan, Float32[1]),
     "DynamicalODEProblem oop, static" =>
         DynamicalODEProblem{false}(dv_static, dx, v0_static, x0_static, tspan, Float32[1]),
     "SecondOrderODEProblem oop, static" =>
@@ -60,5 +64,41 @@ GROUP == "CPU" && append!(probs, cpu_probs)
     for (i, k) in enumerate(ks)
         @test collect(sol.u[i].u[end]) ≈ exact(k, tspan[2]) atol = 1.0f-3
         @test collect(sol.u[i].u[end]) ≈ collect(ref.u[i].u[end]) atol = 1.0f-3
+    end
+end
+
+GROUP == "CPU" && @testset "SecondOrderODEProblem iip, Float64" begin
+    prob = SecondOrderODEProblem{true}(dv!, [0.0], [1.0], (0.0, 1.0), [1.0])
+    sol = solve(
+        EnsembleProblem(prob; safetycopy = false), Tsit5(), ensemble;
+        trajectories = 2, abstol = 1.0e-8, reltol = 1.0e-8, save_everystep = false
+    )
+    for s in sol.u
+        @test s.retcode == ReturnCode.Success
+        @test collect(s.u[end]) ≈ [-sin(1.0), cos(1.0)] atol = 1.0e-7 # [v; x]
+    end
+end
+
+# each column is split where the first trajectory's state is, and the batched problem
+# has no mass matrix, so these batches must be rejected instead of solved wrongly
+@testset "unsupported batches" begin
+    kw = (; abstol = 1.0f-7, reltol = 1.0f-7, save_everystep = false)
+    p = Float32[1]
+    widths = [
+        DynamicalODEProblem{true}(dx!, dx!, Float32[0], Float32[0, 0], tspan, p),
+        DynamicalODEProblem{true}(dx!, dx!, Float32[0, 0], Float32[0], tspan, p),
+    ]
+    mf = DynamicalODEFunction{true}(dv!, dx!; mass_matrix = Diagonal(Float32[2, 1]))
+    mass = fill(DynamicalODEProblem(mf, Float32[0], Float32[0], tspan, p), 2) # 1 runs serially
+    @testset "$name" for (name, alg, probs) in [
+            ("different widths", Tsit5(), widths), ("mass matrix", Rosenbrock23(), mass),
+        ]
+        ens = EnsembleProblem(
+            probs[1]; prob_func = (prob, ctx) -> probs[ctx.sim_id], safetycopy = false
+        )
+        @test_throws ArgumentError solve(ens, alg, ensemble; trajectories = length(probs), kw...)
+        @test_throws ArgumentError DiffEqGPU.vectorized_map_solve(
+            probs, alg, ensemble, 1:length(probs), true; kw...
+        )
     end
 end
