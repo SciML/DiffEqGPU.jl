@@ -56,13 +56,20 @@ end
             p; tspan = tspans[ctx.sim_id], dt = steps[ctx.sim_id]
         )
     )
-    sol = solve(
-        ensemble, Tsit5(), EnsembleGPUArray(backend, 0.0);
-        trajectories = length(tspans), adaptive = false
-    )
-    for (i, trajectory) in enumerate(sol.u)
-        reference = solve(remake(prob; tspan = tspans[i]), Tsit5(); dt = steps[i], adaptive = false)
-        @test trajectory.t == reference.t
-        @test length(trajectory.u) == length(reference.u) && trajectory.u ≈ reference.u
+    trajectories = length(tspans)
+    override = (; dt = 1 / 4)
+    for (batch_size, solve_kwargs) in ((trajectories, (;)), (trajectories, override), (1, override))
+        @testset "batch_size=$batch_size, solve_kwargs=$solve_kwargs" begin
+            sol = solve(
+                ensemble, Tsit5(), EnsembleGPUArray(backend, 0.0);
+                trajectories, batch_size, adaptive = false, solve_kwargs...
+            )
+            for (i, trajectory) in enumerate(sol.u)
+                dt = get(solve_kwargs, :dt, steps[i])
+                reference = solve(remake(prob; tspan = tspans[i]), Tsit5(); dt, adaptive = false)
+                @test trajectory.t == reference.t
+                @test length(trajectory.u) == length(reference.u) && trajectory.u ≈ reference.u
+            end
+        end
     end
 end

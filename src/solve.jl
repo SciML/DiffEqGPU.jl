@@ -353,7 +353,7 @@ function batch_solve(
             end
         end
         solutions = if first(probs) isa SciMLBase.AbstractODEProblem &&
-                !haskey(kwargs, :dt) && any(prob -> haskey(prob.kwargs, :dt), probs)
+                any(prob -> haskey(prob.kwargs, :dt), probs)
             solve_array_dt_groups(ensembleprob, probs, alg, ensemblealg, I; adaptive, kwargs...)
         else
             solve_array_batch(ensembleprob, probs, alg, ensemblealg, I; adaptive, kwargs...)
@@ -365,18 +365,18 @@ function batch_solve(
     end
 end
 
-array_step_group(prob) = (prob.tspan, get(prob.kwargs, :dt, nothing))
+array_step_group(prob, kwargs) = (prob.tspan, get(kwargs, :dt, get(prob.kwargs, :dt, nothing)))
 
 function solve_array_dt_groups(ensembleprob, probs, alg, ensemblealg, I; kwargs...)
-    first_group = array_step_group(first(probs))
-    if all(prob -> isequal(array_step_group(prob), first_group), probs)
+    first_group = array_step_group(first(probs), kwargs)
+    if all(prob -> isequal(array_step_group(prob, kwargs), first_group), probs)
         return solve_array_batch(ensembleprob, probs, alg, ensemblealg, I; kwargs...)
     end
 
     indices_by_group, order = ChainRulesCore.ignore_derivatives() do
         groups = Dict{Tuple{Any, Any}, Vector{Int}}()
         for (i, prob) in enumerate(probs)
-            push!(get!(Vector{Int}, groups, array_step_group(prob)), i)
+            push!(get!(Vector{Int}, groups, array_step_group(prob, kwargs)), i)
         end
         indices = collect(values(groups))
         indices, invperm(reduce(vcat, indices))
