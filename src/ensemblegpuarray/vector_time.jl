@@ -1,4 +1,4 @@
-function solve_vector_time_core end
+function vector_time_batch_stats end
 
 function vector_time_batch_options(indices; unstable_check = nothing, dt = nothing, options...)
     steps = dt isa AbstractVector ? Array(dt)[indices] : dt
@@ -66,6 +66,9 @@ function solve_vector_time_batch(
     isempty(kwargs) || throw(ArgumentError("Unsupported independent adaptivity keywords: $(keys(kwargs))."))
     callback === nothing && !dense ||
         throw(ArgumentError("Independent adaptivity requires callback = nothing and dense = false."))
+    applicable(vector_time_batch_stats) ||
+        throw(ArgumentError("Load a version of OrdinaryDiffEq with batched stepping support to use independent adaptivity."))
+    batch_stats = vector_time_batch_stats()
     check_vector_time_problems(probs)
     u0 = stack(Array(prob.u0) for prob in probs)
     T = mapreduce(prob -> typeof(float(first(prob.tspan))), promote_type, probs)
@@ -132,21 +135,23 @@ function solve_vector_time_batch(
     jac = SciMLBase.has_jac(f) ? VectorTimeJacobian(backend, f.jac, iip, masks) : nothing
     tgrad = SciMLBase.has_tgrad(f) ? VectorTimeGradient(backend, f.tgrad, iip, masks) : nothing
     wrapped = ODEFunction(rhs; jac, tgrad)
-    applicable(solve_vector_time_core, wrapped, alg, u0, nothing, t0, tf) ||
-        throw(ArgumentError("Load OrdinaryDiffEq to use independent adaptivity."))
 
     u_device = adapt(backend, u0)
     p_device = adapt(backend, pack_ordinary_parameters(probs))
+    batch_prob = ODEProblem(wrapped, u_device, (adapt(backend, t0), adapt(backend, tf)), p_device)
     initial_steps = dt isa AbstractVector ? adapt(backend, dt) : dt
-    result = solve_vector_time_core(
-        wrapped, alg, u_device, p_device, adapt(backend, t0), adapt(backend, tf);
+    integrator = SciMLBase.init(
+        batch_prob, alg;
         dt = initial_steps, abstol = eltype(u0)(abstol), reltol = eltype(u0)(reltol),
         dtmin, dtmax, maxiters, targets = adapt(backend, next), active, failed,
         observer = observe_steps ? observe : nothing,
-        linsolve = VectorTimeLinearSolve(backend)
+        linsolve = VectorTimeLinearSolve(backend),
+        save_start = false, save_end = false, save_everystep = false
     )
+    SciMLBase.solve!(integrator)
+    result = batch_stats(integrator)
     naccept, nreject, retcodes = map(Array, (result.naccept, result.nreject, result.retcode))
-    last_times, last_states = Array(result.t), Array(result.u)
+    last_times, last_states = Array(integrator.t.values), Array(integrator.u)
     return map(eachindex(probs)) do i
         save_last = finish[i] && (
             retcodes[i] == ReturnCode.Success || save_end === true ||
