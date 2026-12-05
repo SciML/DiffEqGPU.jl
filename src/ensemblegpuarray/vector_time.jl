@@ -70,6 +70,13 @@ function solve_vector_time_batch(
         throw(ArgumentError("Load a version of OrdinaryDiffEq with batched stepping support to use independent adaptivity."))
     batch_stats = vector_time_batch_stats()
     check_vector_time_problems(probs)
+    batch_alg = if hasproperty(alg, :linsolve)
+        isnothing(alg.linsolve) ||
+            throw(ArgumentError("Use the default linsolve option on the OrdinaryDiffEq algorithm for independent adaptivity."))
+        SciMLBase.remake(alg; linsolve = VectorTimeLinearSolve(backend))
+    else
+        alg
+    end
     u0 = stack(Array(prob.u0) for prob in probs)
     T = mapreduce(prob -> typeof(float(first(prob.tspan))), promote_type, probs)
     t0 = T[first(prob.tspan) for prob in probs]
@@ -141,11 +148,10 @@ function solve_vector_time_batch(
     batch_prob = ODEProblem(wrapped, u_device, (adapt(backend, t0), adapt(backend, tf)), p_device)
     initial_steps = dt isa AbstractVector ? adapt(backend, dt) : dt
     integrator = SciMLBase.init(
-        batch_prob, alg;
+        batch_prob, batch_alg;
         dt = initial_steps, abstol = eltype(u0)(abstol), reltol = eltype(u0)(reltol),
         dtmin, dtmax, maxiters, targets = adapt(backend, next), active, failed,
         observer = observe_steps ? observe : nothing,
-        linsolve = VectorTimeLinearSolve(backend),
         save_start = false, save_end = false, save_everystep = false
     )
     SciMLBase.solve!(integrator)
