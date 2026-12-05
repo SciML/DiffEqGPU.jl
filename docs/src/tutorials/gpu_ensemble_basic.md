@@ -74,9 +74,10 @@ information on the limitations of `EnsembleGPUKernel()`, see [its docstring](@re
 DiffEqGPU also supports more advanced features than shown above. Other tutorials dive into
 [handling events or callbacks](@ref events) and [multi-GPU parallelism](@ref multigpu).
 But the simplest thing to show is that the generality of solvers allows for other types of
-equations. For example, one can handle stiff ODEs with `EnsembleGPUArray` simply by using a
-stiff ODE solver. Note that, as explained in the docstring, analytical derivatives
-(Jacobian and time gradient) must be supplied. For the Lorenz equation, this looks like:
+equations. Use `Rodas5P()` with `independent_adaptivity = true` to give each trajectory
+its own adaptive time step and let ForwardDiff compute derivatives from a GPU-compatible
+right-hand side. With a shared time step, supply the Jacobian and time gradient as in this
+Lorenz example.
 
 ```@example lorenz
 function lorenz_jac(J, u, p, t)
