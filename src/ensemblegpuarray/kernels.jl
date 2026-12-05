@@ -66,6 +66,11 @@ end
     @views @inbounds f(du[:, i], u[:, i], ensemble_param(p, i), t)
 end
 
+@muladd @kernel function dynamical_kernel(f, du, u, @Const(p), @Const(t))
+    i = @index(Global, Linear)
+    @views @inbounds f(du[:, i], u[:, i], ensemble_param(p, i), t)
+end
+
 @muladd @kernel function gpu_kernel_oop(f, du, @Const(u), @Const(p), @Const(t))
     i = @index(Global, Linear)
     @views @inbounds x = f(u[:, i], ensemble_param(p, i), t)

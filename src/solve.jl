@@ -346,6 +346,7 @@ function batch_solve(
                 ensembleprob.prob_func(ensembleprob.prob, ctx)
             end
         end
+        check_array_batch(probs)
         u0 = _hcat_batch([Array(probs[i].u0) for i in 1:length(I)])
 
         if !all(
