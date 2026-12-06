@@ -55,9 +55,10 @@ callbacks, or solver combinations throw when the ensemble is solved.
 # Per-trajectory timesteps
 
 For ODEs, set `dt` on the problem returned by `prob_func` to choose a physical timestep
-for each trajectory. Batches with at least one problem-level timestep group trajectories
-with equal effective `dt` and `tspan` into one solve. Within such a batch, a `dt` passed
-directly to `solve` overrides the problem settings in the time units of `tspan`.
+for each trajectory when `solve` omits `dt`. Batches with at least one problem-level
+timestep group trajectories with equal `dt` and `tspan` into one solve. A `dt` passed
+directly to `solve` overrides the problem settings and uses normalized time on
+`[0, 1]` for batches with different spans.
 Use `adaptive = false` for fixed steps. With adaptivity enabled, `dt` sets the initial
 step and each group adapts together.
 Use a small set of step sizes to retain large groups on the GPU.

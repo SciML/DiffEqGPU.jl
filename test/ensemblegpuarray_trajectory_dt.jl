@@ -57,18 +57,27 @@ end
         )
     )
     trajectories = length(tspans)
+    unhinted = EnsembleProblem(
+        prob; safetycopy = false,
+        prob_func = (p, ctx) -> remake(p; tspan = tspans[ctx.sim_id])
+    )
+    ensemblealg = EnsembleGPUArray(backend, 0.0)
     override = (; dt = 1 / 4)
     for (batch_size, solve_kwargs) in ((trajectories, (;)), (trajectories, override), (1, override))
         @testset "batch_size=$batch_size, solve_kwargs=$solve_kwargs" begin
-            sol = solve(
-                ensemble, Tsit5(), EnsembleGPUArray(backend, 0.0);
-                trajectories, batch_size, adaptive = false, solve_kwargs...
-            )
-            for (i, trajectory) in enumerate(sol.u)
-                dt = get(solve_kwargs, :dt, steps[i])
-                reference = solve(remake(prob; tspan = tspans[i]), Tsit5(); dt, adaptive = false)
-                @test trajectory.t == reference.t
-                @test length(trajectory.u) == length(reference.u) && trajectory.u ≈ reference.u
+            kwargs = (; trajectories, batch_size, adaptive = false, solve_kwargs...)
+            sol = solve(ensemble, Tsit5(), ensemblealg; kwargs...)
+            references = if batch_size == trajectories && haskey(solve_kwargs, :dt)
+                solve(unhinted, Tsit5(), ensemblealg; kwargs...).u
+            else
+                map(eachindex(tspans)) do i
+                    dt = get(solve_kwargs, :dt, steps[i])
+                    solve(remake(prob; tspan = tspans[i]), Tsit5(); dt, adaptive = false)
+                end
+            end
+            for (trajectory, expected) in zip(sol.u, references)
+                @test trajectory.t == expected.t
+                @test length(trajectory.u) == length(expected.u) && trajectory.u ≈ expected.u
             end
         end
     end
@@ -130,25 +139,25 @@ end
     decay(u, p, t) = SVector(-8 * u[1])
     base = ODEProblem(decay, SVector(1.0), (0.0, 8.0))
     tspans = [(0.0, 8.0), (0.0, 8.0), (0.0, 8.0), (0.0, 2.0)]
-    ensemble = EnsembleProblem(
+    unhinted = EnsembleProblem(
         base; safetycopy = false,
-        prob_func = (p, ctx) -> ctx.sim_id == 1 ?
-            remake(p; tspan = tspans[ctx.sim_id], dt = 1 / 2) :
-            remake(p; tspan = tspans[ctx.sim_id])
+        prob_func = (p, ctx) -> remake(p; tspan = tspans[ctx.sim_id])
     )
-    for batch_size in (4, 1)
-        @testset "batch_size=$batch_size" begin
-            sol = solve(
-                ensemble, Tsit5(), EnsembleGPUArray(backend, 0.0);
-                trajectories = 4, batch_size, adaptive = false, dt = 1 / 8
+    ensemblealg = EnsembleGPUArray(backend, 0.0)
+    for batch_size in (1, 2, 4)
+        solve_kwargs = (; trajectories = length(tspans), batch_size, adaptive = false, dt = 1 / 8)
+        reference = solve(unhinted, Tsit5(), ensemblealg; solve_kwargs...)
+        @testset "batch_size=$batch_size, hinted trajectory=$hinted_index" for hinted_index in (1, 4)
+            hinted = EnsembleProblem(
+                base; safetycopy = false,
+                prob_func = (p, ctx) -> ctx.sim_id == hinted_index ?
+                    remake(p; tspan = tspans[ctx.sim_id], dt = 1 / 2) :
+                    remake(p; tspan = tspans[ctx.sim_id])
             )
-            for (i, trajectory) in enumerate(sol.u)
-                reference = solve(
-                    remake(base; tspan = tspans[i]), Tsit5(); dt = 1 / 8, adaptive = false
-                )
-                @test trajectory.t == reference.t
-                @test length(trajectory.u) == length(reference.u) &&
-                    trajectory.u ≈ reference.u
+            sol = solve(hinted, Tsit5(), ensemblealg; solve_kwargs...)
+            for (trajectory, expected) in zip(sol.u, reference.u)
+                @test trajectory.t == expected.t
+                @test length(trajectory.u) == length(expected.u) && trajectory.u ≈ expected.u
             end
         end
     end
