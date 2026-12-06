@@ -67,6 +67,24 @@ GROUP == "CPU" && append!(probs, cpu_probs)
     end
 end
 
+# only the built-in `du .= v` of a `SecondOrderODEProblem` is replaced, not an `f2` of its own
+function dx2!(a, v, x, p, t)
+    for j in eachindex(a)
+        a[j] = 2 * v[j]
+    end
+    return nothing
+end
+@testset "SecondOrderODEProblem iip, own f2" begin
+    prob = SecondOrderODEProblem(DynamicalODEFunction{true}(dv!, dx2!), v0, x0, tspan, Float32[1])
+    ens = EnsembleProblem(prob; prob_func, safetycopy = false)
+    kw = (; trajectories = length(ks), abstol = 1.0f-7, reltol = 1.0f-7, save_everystep = false)
+    sol = solve(ens, Tsit5(), ensemble; kw...)
+    ref = solve(ens, Tsit5(), EnsembleSerial(); kw...)
+    for i in eachindex(ks)
+        @test collect(sol.u[i].u[end]) ≈ collect(ref.u[i].u[end]) atol = 1.0f-3
+    end
+end
+
 GROUP == "CPU" && @testset "SecondOrderODEProblem iip, Float64" begin
     prob = SecondOrderODEProblem{true}(dv!, [0.0], [1.0], (0.0, 1.0), [1.0])
     sol = solve(

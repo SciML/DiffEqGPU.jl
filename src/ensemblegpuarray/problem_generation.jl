@@ -60,9 +60,26 @@ end
     return nothing
 end
 
-column_rhs(f, u0) = f.f
-function column_rhs(f::SciMLBase.DynamicalODEFunction, u0)
-    return DynamicalColumnRHS{SciMLBase.isinplace(f)}(f.f1, f.f2, length(u0.x[1]))
+column_rhs(f, prob) = f.f
+function column_rhs(f::SciMLBase.DynamicalODEFunction, prob)
+    f2 = builtin_velocity(prob) ? copy_velocity! : f.f2
+    return DynamicalColumnRHS{SciMLBase.isinplace(f)}(f.f1, f2, length(prob.u0.x[1]))
+end
+
+# An in-place `SecondOrderODEProblem` fills in `f2` as `du .= v`, a closure defined in
+# SciMLBase. The broadcast can throw a `DimensionMismatch`, and formatting its message in a
+# kernel doesn't compile with AMDGPU on Julia 1.10, so that `f2` is replaced by a loop.
+function builtin_velocity(prob)
+    prob.problem_type isa SciMLBase.SecondOrderODEProblem{true} || return false
+    f2 = prob.f.f2 isa SciMLBase.AbstractODEFunction ? prob.f.f2.f : prob.f.f2
+    return parentmodule(typeof(f2)) === SciMLBase
+end
+
+function copy_velocity!(dx, v, x, p, t)
+    for j in 1:length(dx)
+        dx[j] = v[j]
+    end
+    return nothing
 end
 
 # Every column is split where the first trajectory's state is, and the batched
@@ -95,7 +112,7 @@ function generate_problem(
         jac_prototype,
         colorvec
     )
-    _f = let f = column_rhs(prob.f, prob.u0), kernel = column_kernel(f, prob)
+    _f = let f = column_rhs(prob.f, prob), kernel = column_kernel(f, prob)
         function (du, u, p, t)
             version = get_backend(u)
             wgs = workgroupsize(version, size(u, 2))
