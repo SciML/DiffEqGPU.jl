@@ -353,7 +353,7 @@ function batch_solve(
             end
         end
         solutions = if first(probs) isa SciMLBase.AbstractODEProblem &&
-                (haskey(kwargs, :dt) || any(prob -> haskey(prob.kwargs, :dt), probs))
+                any(prob -> get(prob.kwargs, :dt, nothing) !== nothing, probs)
             solve_array_dt_groups(ensembleprob, probs, alg, ensemblealg, I; adaptive, kwargs...)
         else
             solve_array_batch(ensembleprob, probs, alg, ensemblealg, I; adaptive, kwargs...)

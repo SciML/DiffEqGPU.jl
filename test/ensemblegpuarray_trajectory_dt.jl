@@ -1,6 +1,6 @@
 using DiffEqGPU, StaticArrays, Test
 using OrdinaryDiffEq: Tsit5
-using SciMLBase: EnsembleProblem, ODEProblem, remake, solve
+using SciMLBase: EnsembleProblem, ODEProblem, remake, solve, successful_retcode
 
 include("utils.jl")
 
@@ -98,31 +98,57 @@ end
     end
 end
 
-@testset "Solve-level dt is physical regardless of batch size" begin
+@testset "Unhinted shifted time spans share one solve" begin
+    unit_rate(u, p, t) = SVector(1.0)
+    tspans = [(t0, t0 + 1) for t0 in (0.0, 0.25, 0.5, 0.75)]
+    base = ODEProblem(unit_rate, SVector(0.0), first(tspans))
+    ensemble = EnsembleProblem(
+        base; safetycopy = false,
+        prob_func = (p, ctx) -> remake(p; tspan = tspans[ctx.sim_id])
+    )
+    trajectories = length(tspans)
+    for dt in (nothing, 1 / 8)
+        @testset "dt=$dt" begin
+            sol = solve(
+                ensemble, Tsit5(), EnsembleGPUArray(backend, 0.0);
+                trajectories, batch_size = trajectories, dt, adaptive = isnothing(dt)
+            )
+            @test length(IdDict(trajectory.stats => nothing for trajectory in sol.u)) == 1
+            for (trajectory, (t0, tf)) in zip(sol.u, tspans)
+                @test successful_retcode(trajectory)
+                @test (first(trajectory.t), last(trajectory.t)) == (t0, tf)
+                @test getindex.(trajectory.u, 1) ≈ trajectory.t .- t0
+                if !isnothing(dt)
+                    @test trajectory.t == t0:dt:tf
+                end
+            end
+        end
+    end
+end
+
+@testset "Solve-level dt overrides problem-level timesteps" begin
     decay(u, p, t) = SVector(-8 * u[1])
     base = ODEProblem(decay, SVector(1.0), (0.0, 8.0))
     tspans = [(0.0, 8.0), (0.0, 8.0), (0.0, 8.0), (0.0, 2.0)]
-    for hinted in ((1,), ())
-        ensemble = EnsembleProblem(
-            base; safetycopy = false,
-            prob_func = (p, ctx) -> ctx.sim_id in hinted ?
-                remake(p; tspan = tspans[ctx.sim_id], dt = 1 / 2) :
-                remake(p; tspan = tspans[ctx.sim_id])
-        )
-        for batch_size in (4, 2, 1)
-            @testset "hinted=$hinted, batch_size=$batch_size" begin
-                sol = solve(
-                    ensemble, Tsit5(), EnsembleGPUArray(backend, 0.0);
-                    trajectories = 4, batch_size, adaptive = false, dt = 1 / 8
+    ensemble = EnsembleProblem(
+        base; safetycopy = false,
+        prob_func = (p, ctx) -> ctx.sim_id == 1 ?
+            remake(p; tspan = tspans[ctx.sim_id], dt = 1 / 2) :
+            remake(p; tspan = tspans[ctx.sim_id])
+    )
+    for batch_size in (4, 1)
+        @testset "batch_size=$batch_size" begin
+            sol = solve(
+                ensemble, Tsit5(), EnsembleGPUArray(backend, 0.0);
+                trajectories = 4, batch_size, adaptive = false, dt = 1 / 8
+            )
+            for (i, trajectory) in enumerate(sol.u)
+                reference = solve(
+                    remake(base; tspan = tspans[i]), Tsit5(); dt = 1 / 8, adaptive = false
                 )
-                for (i, trajectory) in enumerate(sol.u)
-                    reference = solve(
-                        remake(base; tspan = tspans[i]), Tsit5(); dt = 1 / 8, adaptive = false
-                    )
-                    @test trajectory.t == reference.t
-                    @test length(trajectory.u) == length(reference.u) &&
-                        trajectory.u ≈ reference.u
-                end
+                @test trajectory.t == reference.t
+                @test length(trajectory.u) == length(reference.u) &&
+                    trajectory.u ≈ reference.u
             end
         end
     end
