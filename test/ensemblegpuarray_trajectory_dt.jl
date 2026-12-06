@@ -73,3 +73,57 @@ end
         end
     end
 end
+
+@testset "Callable time span shared by all trajectories" begin
+    interval(p) = (0.0, 1.0)
+    decay(u, p, t) = SVector(p * u[1])
+    callable = ODEProblem(decay, SVector(1.0), interval, -1.0)
+    tuple_span = remake(callable; tspan = (0.0, 1.0))
+    hinted = EnsembleProblem(ODEProblem(decay, SVector(1.0), interval, -1.0; dt = 1 / 4))
+    fixed = (; dt = 1 / 4, adaptive = false)
+    for (ensemble, solve_kwargs, reference_kwargs) in (
+            (EnsembleProblem(callable), (;), (;)),
+            (EnsembleProblem(callable), fixed, fixed),
+            (hinted, (; adaptive = false), fixed),
+        )
+        sol = solve(
+            ensemble, Tsit5(), EnsembleGPUArray(backend, 0.0);
+            trajectories = 2, solve_kwargs...
+        )
+        reference = solve(tuple_span, Tsit5(); reference_kwargs...)
+        for trajectory in sol.u
+            @test trajectory.t == reference.t
+            @test length(trajectory.u) == length(reference.u) && trajectory.u ≈ reference.u
+        end
+    end
+end
+
+@testset "Solve-level dt is physical regardless of batch size" begin
+    decay(u, p, t) = SVector(-8 * u[1])
+    base = ODEProblem(decay, SVector(1.0), (0.0, 8.0))
+    tspans = [(0.0, 8.0), (0.0, 8.0), (0.0, 8.0), (0.0, 2.0)]
+    for hinted in ((1,), ())
+        ensemble = EnsembleProblem(
+            base; safetycopy = false,
+            prob_func = (p, ctx) -> ctx.sim_id in hinted ?
+                remake(p; tspan = tspans[ctx.sim_id], dt = 1 / 2) :
+                remake(p; tspan = tspans[ctx.sim_id])
+        )
+        for batch_size in (4, 2, 1)
+            @testset "hinted=$hinted, batch_size=$batch_size" begin
+                sol = solve(
+                    ensemble, Tsit5(), EnsembleGPUArray(backend, 0.0);
+                    trajectories = 4, batch_size, adaptive = false, dt = 1 / 8
+                )
+                for (i, trajectory) in enumerate(sol.u)
+                    reference = solve(
+                        remake(base; tspan = tspans[i]), Tsit5(); dt = 1 / 8, adaptive = false
+                    )
+                    @test trajectory.t == reference.t
+                    @test length(trajectory.u) == length(reference.u) &&
+                        trajectory.u ≈ reference.u
+                end
+            end
+        end
+    end
+end

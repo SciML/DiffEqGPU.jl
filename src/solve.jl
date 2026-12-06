@@ -353,7 +353,7 @@ function batch_solve(
             end
         end
         solutions = if first(probs) isa SciMLBase.AbstractODEProblem &&
-                any(prob -> haskey(prob.kwargs, :dt), probs)
+                (haskey(kwargs, :dt) || any(prob -> haskey(prob.kwargs, :dt), probs))
             solve_array_dt_groups(ensembleprob, probs, alg, ensemblealg, I; adaptive, kwargs...)
         else
             solve_array_batch(ensembleprob, probs, alg, ensemblealg, I; adaptive, kwargs...)
@@ -404,8 +404,12 @@ function solve_array_batch(ensembleprob, probs, alg, ensemblealg, I; kwargs...)
 
     return map(eachindex(probs)) do i
         prob = probs[i]
-        t0, tf = prob.tspan
-        ts = shared_tspan ? sol.t : map(t -> t0 + (tf - t0) * t, sol.t)
+        ts = if shared_tspan
+            sol.t
+        else
+            t0, tf = prob.tspan
+            map(t -> t0 + (tf - t0) * t, sol.t)
+        end
         return SciMLBase.build_solution(prob, alg, ts, solus[i]; stats = sol.stats, retcode = sol.retcode)
     end
 end
