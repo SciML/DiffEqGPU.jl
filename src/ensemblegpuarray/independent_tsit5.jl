@@ -39,9 +39,8 @@ function independent_initial_clock(::Type{T}, span, dt, dtmin, dtmax) where {T}
     if iszero(step)
         step = max(abs(tf - t0) / T(100), eps(t0))
     end
-    return IndependentTsit5Clock(
-        t0, clamp(step, dtmin, dtmax), T(1.0e-4), 0, 0, 0, ReturnCode.Default
-    )
+    tnext = independent_tsit5_step_time(t0, tf, step, dtmin, dtmax, tf >= t0)
+    return IndependentTsit5Clock(t0, tnext, T(1.0e-4), 0, 0, 0, ReturnCode.Default)
 end
 
 function independent_sample_times(::Type{T}, span, saveat, save_start, save_end) where {T}

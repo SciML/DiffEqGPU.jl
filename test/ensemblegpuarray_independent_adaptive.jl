@@ -115,3 +115,44 @@ end
     @test last(sol.t) == t0 + 20.0f0
     @test sol.stats.nreject > 0
 end
+
+@testset "Step bounds on the representable time grid" begin
+    pulse(u, start, t) = SVector(sinpi(8 * (t - start)))
+    for T in (Float32, Float64)
+        t0 = T(2^20)
+        prob = ODEProblem(pulse, SVector(zero(T)), (t0, t0 + T(0.125)), t0)
+        sol = only(
+            independent_solve(
+                EnsembleProblem(prob), 1; dt = T(0.07), dtmax = T(0.07),
+                reltol = zero(T), abstol = T(1.0e-6)
+            ).u
+        )
+        if T === Float32
+            @test sol.retcode == ReturnCode.DtLessThanMin
+            @test sol.t == [t0]
+            @test sol.stats.naccept == sol.stats.nreject == sol.stats.nf == 0
+        else
+            @test sol.retcode == ReturnCode.Success
+            @test all(dt -> 0 < dt <= 0.07, diff(sol.t))
+            @test abs(only(last(sol.u)) - inv(4π)) < 1.0e-6
+        end
+    end
+
+    t0 = Float32(2^20)
+    for span in ((t0, t0 + 0.625f0), (t0 + 0.625f0, t0))
+        prob = ODEProblem((u, p, t) -> SVector(1.0f0), SVector(0.0f0), span)
+        ensemble = EnsembleProblem(prob)
+        for (dt, dtmin, dtmax, expected) in (
+                (0.15f0, 0.15f0, 0.27f0, [0.25f0, 0.25f0, 0.125f0]),
+                (0.2f0, 0.0f0, 0.2f0, fill(0.125f0, 5)),
+            )
+            sol = only(independent_solve(ensemble, 1; dt, dtmin, dtmax).u)
+            @test sol.retcode == ReturnCode.Success
+            @test last(sol.t) == last(span)
+            @test abs.(diff(sol.t)) == expected
+        end
+        blocked = only(independent_solve(ensemble, 1; dt = 0.15f0, dtmin = 0.15f0, dtmax = 0.2f0).u)
+        @test blocked.retcode == ReturnCode.DtLessThanMin
+        @test blocked.t == [first(span)]
+    end
+end

@@ -2,7 +2,7 @@ const independent_tsit5_chunk = 32
 
 struct IndependentTsit5Clock{T}
     t::T
-    dt::T
+    tnext::T
     qold::T
     naccept::Int
     nreject::Int
@@ -107,27 +107,25 @@ end
     return nsaved
 end
 
-@inline function independent_tsit5_retry(t, tnext, magnitude, dt, dtmin, forward)
-    retry = t + (forward ? dt : -dt)
-    if dt >= magnitude || retry == tnext
-        # A smaller proposal can round back to the rejected stage time.
-        interior = forward ? prevfloat(tnext) : nextfloat(tnext)
-        dt = min(dt, abs(interior - t), prevfloat(magnitude))
-        retry = t + (forward ? dt : -dt)
-        if retry == tnext
-            dt = prevfloat(dt)
-            retry = t + (forward ? dt : -dt)
-        end
+@inline function independent_tsit5_step_time(t, tf, dt, dtmin, dtmax, forward)
+    dtmin <= dtmax || return t
+    proposed = clamp(dt, dtmin, dtmax)
+    tnext = proposed >= abs(tf - t) ? tf : t + (forward ? proposed : -proposed)
+    magnitude = abs(tnext - t)
+    if magnitude > dtmax
+        tnext = forward ? prevfloat(tnext) : nextfloat(tnext)
+    elseif tnext != tf && (tnext == t || magnitude < dtmin)
+        tnext = forward ? nextfloat(tnext) : prevfloat(tnext)
     end
-    interior = forward ? t < retry < tnext : tnext < retry < t
-    return dt, interior && dt >= dtmin && abs(retry - t) >= dtmin
+    magnitude = abs(tnext - t)
+    return magnitude <= dtmax && (tnext == tf || magnitude >= dtmin) ? tnext : t
 end
 
 @inline @inbounds @muladd function advance_independent_tsit5!(
         f, iip, u, p, work, clock, tf, requests, nrequested,
         times, states, coeffs, options, ::Val{save_steps}
     ) where {save_steps}
-    (; t, dt, qold, naccept, nreject, nsaved, retcode) = clock
+    (; t, tnext, qold, naccept, nreject, nsaved, retcode) = clock
     nchunk = 0
     if !save_steps
         while nsaved < nrequested && requests[nsaved + 1] == t
@@ -146,9 +144,6 @@ end
             break
         end
 
-        remaining = abs(tf - t)
-        proposed = clamp(dt, options.dtmin, options.dtmax)
-        tnext = proposed >= remaining ? tf : t + (forward ? proposed : -proposed)
         if tnext == t
             retcode = ReturnCode.DtLessThanMin
             break
@@ -177,19 +172,21 @@ end
             end
             t = tnext
             naccept += 1
+            tnext = independent_tsit5_step_time(t, tf, dt, options.dtmin, options.dtmax, forward)
         else
             nreject += 1
             reduction = isfinite(err) ? min(inv(qmin), _controller_pow(err, beta1) / gamma) : inv(qmin)
-            proposed = max(options.dtmin, magnitude / reduction)
-            dt, can_retry = independent_tsit5_retry(t, tnext, magnitude, proposed, options.dtmin, forward)
-            if !can_retry
+            tnext = independent_tsit5_step_time(
+                t, tf, magnitude / reduction, options.dtmin, prevfloat(magnitude), forward
+            )
+            if tnext == t
                 retcode = isfinite(err) ? ReturnCode.DtLessThanMin : ReturnCode.Failure
                 break
             end
         end
     end
     t == tf && (retcode = ReturnCode.Success)
-    return IndependentTsit5Clock(t, dt, qold, naccept, nreject, nsaved, retcode), nchunk
+    return IndependentTsit5Clock(t, tnext, qold, naccept, nreject, nsaved, retcode), nchunk
 end
 
 @muladd @kernel function independent_tsit5_kernel(
