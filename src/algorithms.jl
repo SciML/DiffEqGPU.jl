@@ -52,11 +52,34 @@ An `EnsembleGPUArray` algorithm selector.
 The constructor itself does not validate backend support. Unsupported right-hand sides,
 callbacks, or solver combinations throw when the ensemble is solved.
 
+# Per-trajectory timesteps
+
+With OrdinaryDiffEq.jl ODE solvers, set `dt` on the problem returned by `prob_func` to
+choose a physical timestep for each trajectory when `solve` omits `dt`. Batches with at
+least one problem-level timestep group trajectories with equal `dt` and `tspan` into one
+solve. A `dt` passed directly to `solve` overrides the problem settings and uses normalized time on
+`[0, 1]` for batches with different spans.
+Use `adaptive = false` for fixed steps. With adaptivity enabled, `dt` sets the initial
+step and each group adapts together.
+Use a small set of step sizes to retain large groups on the GPU.
+For independent adaptive stepping, use [`GPUTsit5`](@ref) as described below, or a
+compatible solver with [`EnsembleGPUKernel`](@ref).
+
+```julia
+prob_func = (prob, ctx) -> remake(prob; dt = timesteps[ctx.sim_id])
+ensemble_prob = EnsembleProblem(prob; prob_func)
+sol = solve(
+    ensemble_prob, Tsit5(), EnsembleGPUArray(backend);
+    trajectories = length(timesteps), adaptive = false
+)
+```
+
 # Independent adaptive ODE solves
 
 Use [`GPUTsit5`](@ref) as the solver to give each trajectory its own adaptive timestep
 and error controller. The trajectories can have different physical time spans and
-initial timesteps. The state must be a nonempty floating-point vector with a common
+initial timesteps. `dt` is a physical initial timestep, taken from `solve` or else from
+each trajectory problem. The state must be a nonempty floating-point vector with a common
 length and element type across trajectories. The right-hand side receives a column
 view of the state and can write into a derivative view or return a GPU-compatible vector.
 
@@ -72,7 +95,7 @@ scalar tolerances, step-size bounds, and `saveat` or `save_everystep` output. De
 storage for `saveat` is sized to the longest sample grid in each batch. To save only
 the endpoints, pass `save_everystep = false`. For callbacks, `tstops`, or dense
 solution objects, use a compatible OrdinaryDiffEq solver with `EnsembleGPUArray`.
-Those solves use one adaptive controller per array batch.
+Those solves share one adaptive controller among the trajectories solved together.
 
 # Limitations
 
@@ -106,8 +129,7 @@ This introduces the following limitations on its usage:
 
 !!! warn
 
-    Callbacks with `terminate!` do not work well with `EnsembleGPUArray` because the entire
-    integration halts when any trajectory halts. Use with caution.
+    A callback that calls `terminate!` stops all trajectories sharing that solve.
 
 # Examples
 
