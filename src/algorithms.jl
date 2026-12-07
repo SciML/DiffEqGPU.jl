@@ -43,6 +43,32 @@ right-hand side cannot be compiled into one fused `EnsembleGPUKernel` solve.
     two-argument constructor stores this value as a `Float64`; the one-argument constructor
     defaults to `0.2`.
 
+# Independent adaptive ODE solves
+
+Pass `independent_adaptivity = true` to `solve` to run a separate OrdinaryDiffEq integrator for
+each trajectory. Each integrator controls its own timestep, accepts or rejects its
+own trials, and performs its own linear solves on the host. A device batch evaluates
+the outstanding right-hand sides, analytic Jacobians, or analytic time gradients at
+each trajectory's own state and time. Solver-generated derivatives also use batched
+evaluations when the RHS supports the solver's scalar types.
+
+```julia
+sol = solve(
+    ensemble_prob, Rodas5P(), EnsembleGPUArray(backend);
+    trajectories = 1000, independent_adaptivity = true, batch_size = 128, saveat = 0.1
+)
+```
+
+Use plain ODE problems with a common state vector length and common GPU-compatible RHS
+and derivative functions that accept column views. Set read-only parameters with a
+common layout on each trajectory problem. The parameters can be scalars, numeric
+vectors, or GPU-compatible structs. Request `saveat` or saved timesteps with
+`callback = nothing` and `dense = false`. All batches use the selected backend for
+function evaluations.
+The returned states are host arrays.
+Choose a `batch_size` that balances device throughput and the memory used by the
+active host integrators.
+
 # Returns
 
 An `EnsembleGPUArray` algorithm selector.
@@ -75,7 +101,7 @@ sol = solve(
 
 # Limitations
 
-`EnsembleGPUArray` requires being able to generate a kernel for `f` using
+The shared-timestep mode requires being able to generate a kernel for `f` using
 KernelAbstractions.jl and solving the resulting ODE defined over `CuArray` input types.
 This introduces the following limitations on its usage:
 
