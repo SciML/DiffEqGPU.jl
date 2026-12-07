@@ -1,9 +1,11 @@
 using DiffEqGPU, Test
+using Adapt: adapt
 using OrdinaryDiffEq: Rodas5P, Rosenbrock23, Tsit5
 using OrdinaryDiffEqSDIRK: ImplicitEuler
 using OrdinaryDiffEqNonlinearSolve: NLFunctional
 using SciMLBase: EnsembleProblem, EnsembleSerial, ODEFunction, ODEProblem, ReturnCode,
     remake, solve
+using StaticArrays: SMatrix, SVector
 
 include("utils.jl")
 
@@ -59,5 +61,57 @@ cases = (
         @test sol.u[i].retcode == ReturnCode.Success
         @test sol.u[i].t[end] == tspan[2]
         @test isapprox(Array(sol.u[i].u[end]), ref.u[i].u[end]; rtol = 1.0e-2)
+    end
+end
+
+@testset "EnsembleGPUArray time gradients with affine time scaling" begin
+    rhs!(du, u, p, t) = (du[1] = -p * u[1] + t; nothing)
+    rhs(u, p, t) = SVector(-p * u[1] + t)
+    jac!(J, u, p, t) = (J[1, 1] = -p; nothing)
+    jac(u, p, t) = SMatrix{1, 1}(-p)
+    tgrad!(dT, u, p, t) = (dT[1] = one(t); nothing)
+    tgrad(u, p, t) = SVector(one(t))
+    tspans = ((0.0f0, 0.5f0), (1.0f0, 3.0f0), (2.0f0, 6.0f0))
+    dt = 0.25f0
+    alg = Rosenbrock23()
+    for iip in (true, false)
+        f = iip ? ODEFunction(rhs!; jac = jac!, tgrad = tgrad!) :
+            ODEFunction(rhs; jac, tgrad)
+        state = iip ? [1.0f0] : SVector(1.0f0)
+        prob = ODEProblem(f, state, first(tspans), 2.0f0)
+        prob_func = (prob, ctx) -> remake(prob; tspan = tspans[ctx.sim_id])
+        ens = EnsembleProblem(prob; prob_func, safetycopy = false)
+        sol = solve(
+            ens, alg, EnsembleGPUArray(backend, 0.0);
+            trajectories = length(tspans), adaptive = false, dt
+        )
+        for (i, tspan) in enumerate(tspans)
+            ref = solve(remake(prob; tspan), alg; adaptive = false, dt = (tspan[2] - tspan[1]) * dt)
+            @test sol.u[i].retcode == ReturnCode.Success
+            @test sol.u[i].t == ref.t
+            @test only.(sol.u[i].u) ≈ only.(ref.u) rtol = 1.0f-5
+        end
+    end
+end
+
+@testset "EnsembleGPUArray affine time gradient scaling range" begin
+    tgrad!(dT, u, p, t) = (dT[1] = p; nothing)
+    tgrad(u, p, t) = SVector(p)
+    gradients = (1.0f-36, 1.0f36)
+    durations = (1.0f20, 1.0f-26)
+    params = adapt(
+        backend,
+        [DiffEqGPU.ParamWrapper(gradient, (0.0f0, duration)) for (gradient, duration) in zip(gradients, durations)]
+    )
+    state = adapt(backend, zeros(Float32, 1, length(gradients)))
+    result = similar(state)
+    for (kernel, f) in ((DiffEqGPU.gpu_kernel, tgrad!), (DiffEqGPU.gpu_kernel_oop, tgrad))
+        kernel(backend)(
+            DiffEqGPU.ODETimeGradient(f), result, state, params, 0.25f0;
+            ndrange = length(gradients), workgroupsize = length(gradients)
+        )
+        for (scaled, gradient, duration) in zip(Array(result), gradients, durations)
+            @test isapprox(scaled, Float64(gradient) * Float64(duration)^2; rtol = 1.0e-6)
+        end
     end
 end

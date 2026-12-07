@@ -164,7 +164,7 @@ function generate_problem(
     end
 
     if SciMLBase.has_tgrad(prob.f)
-        _tgrad = let tgrad = prob.f.tgrad,
+        _tgrad = let tgrad = ODETimeGradient(prob.f.tgrad),
                 kernel = DiffEqBase.isinplace(prob) ? gpu_kernel : gpu_kernel_oop
 
             function (J, u, p, t)

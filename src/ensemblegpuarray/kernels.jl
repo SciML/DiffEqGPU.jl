@@ -10,6 +10,21 @@ function Adapt.adapt_structure(to, ps::ParamWrapper{P, T}) where {P, T}
     )
 end
 
+struct ODETimeGradient{F}
+    f::F
+end
+
+function Adapt.adapt_structure(to, gradient::ODETimeGradient)
+    return ODETimeGradient(Adapt.adapt(to, gradient.f))
+end
+
+@inline (g::ODETimeGradient)(du, u, p, t) = g.f(du, u, p, t)
+@inline (g::ODETimeGradient)(u, p, t) = g.f(u, p, t)
+
+@inline scale_affine_rate(f, value, duration) = value * duration
+# The time gradient of duration * f(u, p, t₀ + duration * τ) carries two factors of duration.
+@inline scale_affine_rate(::ODETimeGradient, value, duration) = (value * duration) * duration
+
 # Per-trajectory parameter argument for `EnsembleGPUArray` kernels.
 #
 # `pack_ordinary_parameters` distinguishes layouts: a 1-D `AbstractVector{<:Number}` is a
@@ -37,11 +52,11 @@ end
     i = @index(Global, Linear)
     @inbounds p = params[i].params
     @inbounds tspan = params[i].data
-    # reparameterization t->(t_0, t_f) from t->(0, 1).
-    t_phys = (tspan[2] - tspan[1]) * t + tspan[1]
+    duration = tspan[2] - tspan[1]
+    t_phys = duration * t + tspan[1]
     @views @inbounds f(du[:, i], u[:, i], p, t_phys)
     @inbounds for j in 1:size(du, 1)
-        du[j, i] = du[j, i] * (tspan[2] - tspan[1])
+        du[j, i] = scale_affine_rate(f, du[j, i], duration)
     end
 end
 
@@ -53,11 +68,11 @@ end
     i = @index(Global, Linear)
     @inbounds p = params[i].params
     @inbounds tspan = params[i].data
-    # reparameterization
-    t_phys = (tspan[2] - tspan[1]) * t + tspan[1]
+    duration = tspan[2] - tspan[1]
+    t_phys = duration * t + tspan[1]
     @views @inbounds x = f(u[:, i], p, t_phys)
     @inbounds for j in 1:size(du, 1)
-        du[j, i] = x[j] * (tspan[2] - tspan[1])
+        du[j, i] = scale_affine_rate(f, x[j], duration)
     end
 end
 
