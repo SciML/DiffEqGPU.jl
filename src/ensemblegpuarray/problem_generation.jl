@@ -61,18 +61,21 @@ end
 end
 
 column_rhs(f, prob) = f.f
+# The halves can be `ODEFunction`s, whose fields (like a `colorvec`) needn't be isbits.
 function column_rhs(f::SciMLBase.DynamicalODEFunction, prob)
-    f2 = builtin_velocity(prob) ? copy_velocity! : f.f2
-    return DynamicalColumnRHS{SciMLBase.isinplace(f)}(f.f1, f2, length(prob.u0.x[1]))
+    iip = SciMLBase.isinplace(f)
+    f2 = iip && builtin_velocity(prob) ? copy_velocity! : unwrap_rhs(f.f2)
+    return DynamicalColumnRHS{iip}(unwrap_rhs(f.f1), f2, length(prob.u0.x[1]))
 end
+unwrap_rhs(f) = f isa SciMLBase.AbstractODEFunction ? f.f : f
 
-# An in-place `SecondOrderODEProblem` fills in `f2` as `du .= v`, a closure defined in
+# A `SecondOrderODEProblem` fills in `f2` as `du .= v` (in place) or `v`, defined in
 # SciMLBase. The broadcast can throw a `DimensionMismatch`, and formatting its message in a
-# kernel doesn't compile with AMDGPU on Julia 1.10, so that `f2` is replaced by a loop.
+# kernel doesn't compile with AMDGPU on Julia 1.10, so the in-place `f2` is replaced by a
+# loop, and `check_array_batch` checks the lengths on the host instead.
 function builtin_velocity(prob)
-    prob.problem_type isa SciMLBase.SecondOrderODEProblem{true} || return false
-    f2 = prob.f.f2 isa SciMLBase.AbstractODEFunction ? prob.f.f2.f : prob.f.f2
-    return parentmodule(typeof(f2)) === SciMLBase
+    prob.problem_type isa SciMLBase.SecondOrderODEProblem || return false
+    return parentmodule(typeof(unwrap_rhs(prob.f.f2))) === SciMLBase
 end
 
 function copy_velocity!(dx, v, x, p, t)
@@ -86,10 +89,13 @@ end
 # `ODEFunction` has no mass matrix, so reject batches that would be solved wrongly.
 function check_array_batch(probs)
     first(probs).f isa SciMLBase.DynamicalODEFunction || return nothing
-    n = length(first(probs).u0.x[1])
+    nv, nu = map(length, first(probs).u0.x)
+    if builtin_velocity(first(probs)) && nv != nu
+        throw(ArgumentError("array ensembles need `v` and `u` of the same length for a `SecondOrderODEProblem`, got $nv and $nu"))
+    end
     for prob in probs
-        if length(prob.u0.x[1]) != n
-            throw(ArgumentError("array ensembles need the same length of `v` in every trajectory of a dynamical problem, got $n and $(length(prob.u0.x[1]))"))
+        if map(length, prob.u0.x) != (nv, nu)
+            throw(ArgumentError("array ensembles need the same lengths of `v` and `u` in every trajectory of a dynamical problem, got $((nv, nu)) and $(map(length, prob.u0.x))"))
         end
         if prob.f.mass_matrix != I
             throw(ArgumentError("array ensembles don't support mass matrices for dynamical problems, only the identity"))

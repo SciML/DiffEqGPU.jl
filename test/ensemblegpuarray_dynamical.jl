@@ -2,7 +2,7 @@ using DiffEqGPU, StaticArrays
 using OrdinaryDiffEq: Tsit5
 using OrdinaryDiffEqRosenbrock: Rosenbrock23
 using SciMLBase: DynamicalODEFunction, DynamicalODEProblem, SecondOrderODEProblem,
-    EnsembleProblem, EnsembleSerial, ReturnCode, remake, solve
+    ODEFunction, EnsembleProblem, EnsembleSerial, ReturnCode, remake, solve
 using LinearAlgebra: Diagonal
 using Test
 
@@ -67,6 +67,72 @@ GROUP == "CPU" && append!(probs, cpu_probs)
     end
 end
 
+# a different tspan per trajectory takes the reparameterized kernel; the oscillators are
+# autonomous, so each one ends at `exact(k, duration)`. The parameters must be isbits there.
+starts = Float32[0, 0.5, 1, 2]
+durations = Float32[2, 1, 3, 0.5]
+tspan_func = (prob, ctx) -> remake(
+    prob; p = ks[ctx.sim_id],
+    tspan = (starts[ctx.sim_id], starts[ctx.sim_id] + durations[ctx.sim_id])
+)
+@testset "per-trajectory tspan, $name" for (name, prob) in probs
+    ens = EnsembleProblem(prob; prob_func = tspan_func, safetycopy = false)
+    kw = (; trajectories = length(ks), abstol = 1.0f-7, reltol = 1.0f-7, save_everystep = false)
+    sol = solve(ens, Tsit5(), ensemble; kw...)
+    ref = solve(ens, Tsit5(), EnsembleSerial(); kw...)
+    for (i, k) in enumerate(ks)
+        @test sol.u[i].t[end] ≈ starts[i] + durations[i]
+        @test collect(sol.u[i].u[end]) ≈ exact(k, durations[i]) atol = 1.0f-3
+        @test collect(sol.u[i].u[end]) ≈ collect(ref.u[i].u[end]) atol = 1.0f-3
+    end
+end
+
+# dv/dt = t without parameters: v = v0 + (t^2 - a^2) / 2 from t = a
+function acc_t!(a, v, x, p, t)
+    for j in eachindex(a)
+        a[j] = t
+    end
+    return nothing
+end
+acc_t_static(v, x, p, t) = SVector(t, t)
+function exact_t(a, b)
+    d = b - a
+    return vcat(v0 .+ (b^2 - a^2) / 2, x0 .+ v0 .* d .+ ((b^3 - a^3) / 6 - a^2 * d / 2))
+end
+time_probs = [
+    "SecondOrderODEProblem iip" => SecondOrderODEProblem{true}(acc_t!, v0, x0, tspan),
+    "DynamicalODEProblem oop, static" =>
+        DynamicalODEProblem{false}(acc_t_static, dx, v0_static, x0_static, tspan),
+]
+@testset "per-trajectory tspan, time-dependent $name" for (name, prob) in time_probs
+    ens = EnsembleProblem(
+        prob; safetycopy = false,
+        prob_func = (prob, ctx) -> remake(
+            prob; tspan = (starts[ctx.sim_id], starts[ctx.sim_id] + durations[ctx.sim_id])
+        )
+    )
+    kw = (; trajectories = length(ks), abstol = 1.0f-7, reltol = 1.0f-7, save_everystep = false)
+    sol = solve(ens, Tsit5(), ensemble; kw...)
+    ref = solve(ens, Tsit5(), EnsembleSerial(); kw...)
+    for i in eachindex(ks)
+        @test collect(sol.u[i].u[end]) ≈ exact_t(starts[i], starts[i] + durations[i]) atol = 1.0f-3
+        @test collect(sol.u[i].u[end]) ≈ collect(ref.u[i].u[end]) atol = 1.0f-3
+    end
+end
+
+# halves wrapped in `ODEFunction`s with non-isbits fields must still compile for kernels
+@testset "ODEFunction halves" begin
+    f = DynamicalODEFunction{true}(ODEFunction{true}(dv!; colorvec = [1, 2]), ODEFunction{true}(dx!))
+    prob = DynamicalODEProblem(f, v0, x0, tspan, Float32[1])
+    @test isbits(DiffEqGPU.column_rhs(prob.f, prob))
+    ens = EnsembleProblem(prob; prob_func, safetycopy = false)
+    kw = (; trajectories = length(ks), abstol = 1.0f-7, reltol = 1.0f-7, save_everystep = false)
+    sol = solve(ens, Tsit5(), ensemble; kw...)
+    for (i, k) in enumerate(ks)
+        @test collect(sol.u[i].u[end]) ≈ exact(k, tspan[2]) atol = 1.0f-3
+    end
+end
+
 # only the built-in `du .= v` of a `SecondOrderODEProblem` is replaced, not an `f2` of its own
 function dx2!(a, v, x, p, t)
     for j in eachindex(a)
@@ -106,10 +172,24 @@ end
         DynamicalODEProblem{true}(dx!, dx!, Float32[0], Float32[0, 0], tspan, p),
         DynamicalODEProblem{true}(dx!, dx!, Float32[0, 0], Float32[0], tspan, p),
     ]
+    u_widths = [
+        DynamicalODEProblem{true}(dx!, dx!, Float32[0], Float32[0], tspan, p),
+        DynamicalODEProblem{true}(dx!, dx!, Float32[0], Float32[0, 0], tspan, p),
+    ]
+    # the built-in `du .= v` needs `v` and `u` of the same length
+    zero_acc!(a, v, x, p, t) = (fill!(a, 0.0f0); nothing)
+    zero_acc(v, x, p, t) = zero(v)
+    v_longer = fill(SecondOrderODEProblem{true}(zero_acc!, Float32[1, 2], Float32[0], tspan), 2)
+    v_shorter = fill(SecondOrderODEProblem{true}(zero_acc!, Float32[1], Float32[0, 0], tspan), 2)
+    v_longer_oop = fill(SecondOrderODEProblem{false}(zero_acc, Float32[1, 2], Float32[0], tspan), 2)
     mf = DynamicalODEFunction{true}(dv!, dx!; mass_matrix = Diagonal(Float32[2, 1]))
     mass = fill(DynamicalODEProblem(mf, Float32[0], Float32[0], tspan, p), 2) # 1 runs serially
     @testset "$name" for (name, alg, probs) in [
-            ("different widths", Tsit5(), widths), ("mass matrix", Rosenbrock23(), mass),
+            ("different widths", Tsit5(), widths), ("different u widths", Tsit5(), u_widths),
+            ("SecondOrderODEProblem, v longer", Tsit5(), v_longer),
+            ("SecondOrderODEProblem, v shorter", Tsit5(), v_shorter),
+            ("SecondOrderODEProblem oop, v longer", Tsit5(), v_longer_oop),
+            ("mass matrix", Rosenbrock23(), mass),
         ]
         ens = EnsembleProblem(
             probs[1]; prob_func = (prob, ctx) -> probs[ctx.sim_id], safetycopy = false

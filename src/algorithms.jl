@@ -82,7 +82,8 @@ This introduces the following limitations on its usage:
   - To use multiple GPUs over clusters, one must manually set up one process per GPU. See
     the multi-GPU tutorial for more details.
   - For a `DynamicalODEProblem` or `SecondOrderODEProblem`, every trajectory needs the
-    same lengths of `v` and `u`, and the mass matrix must be the identity. Other batches
+    same lengths of `v` and `u`, and the mass matrix must be the identity. For a
+    `SecondOrderODEProblem`, `v` and `u` must also have the same length. Other batches
     throw an `ArgumentError`.
 
 !!! warn

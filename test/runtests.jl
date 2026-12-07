@@ -132,7 +132,7 @@ if GROUP in SUPPORTS_DOUBLE_PRECISION
     =#
 end
 
-if GROUP in ("CUDA", "AMDGPU", "Metal")
+if GROUP in ("JLArrays", "OpenCL", "CUDA", "AMDGPU", "Metal")
     @time @safetestset "EnsembleGPUArray DynamicalODEFunction" begin
         include("ensemblegpuarray_dynamical.jl")
     end
