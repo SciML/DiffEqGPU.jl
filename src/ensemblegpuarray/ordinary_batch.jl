@@ -136,7 +136,8 @@ function serve_ordinary_batches!(requests, backend, params, f, iip, n)
 end
 
 function solve_independent_ordinary(
-        probs, alg, backend; unstable_check = nothing, callback = nothing, dense = false, kwargs...
+        probs, alg, backend;
+        unstable_check = nothing, callback = nothing, dense = false, kwargs...
     )
     alg isa SciMLBase.AbstractODEAlgorithm && !(alg isa GPUODEAlgorithm) ||
         throw(ArgumentError("Independent array adaptivity requires an OrdinaryDiffEq ODE solver."))

@@ -47,6 +47,9 @@ if GROUP in ("CPU", "JLArrays", "CUDA", "AMDGPU")
     @time @safetestset "EnsembleGPUArray independent OrdinaryDiffEq stepping" begin
         include("ensemblegpuarray_independent_ordinary.jl")
     end
+    @time @safetestset "EnsembleGPUArray trajectory timesteps" begin
+        include("ensemblegpuarray_trajectory_dt.jl")
+    end
 end
 
 if GROUP == "CPU" || GROUP in SUPPORTS_LUFACT
