@@ -10,7 +10,7 @@ function independent_solve(ensemble, alg; kwargs...)
 end
 
 function rhs!(du, u, rate, t)
-    for i in eachindex(du, u)
+    for i in eachindex(du)
         du[i] = t - rate * u[i]
     end
     return nothing

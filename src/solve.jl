@@ -11,7 +11,7 @@ function SciMLBase.__solve(
             EnsembleKernelAlgorithm,
         };
         trajectories, batch_size = trajectories,
-        unstable_check = nothing, adaptive = nothing, independent_adaptivity = false,
+        unstable_check = default_unstable_check, adaptive = nothing, independent_adaptivity = false,
         seed = nothing,
         rng = nothing,
         rng_func = SciMLBase.default_rng_func,
@@ -19,9 +19,6 @@ function SciMLBase.__solve(
     )
     if independent_adaptivity && !(ensemblealg isa EnsembleGPUArray)
         throw(ArgumentError("independent_adaptivity requires EnsembleGPUArray."))
-    end
-    if !independent_adaptivity
-        unstable_check = something(unstable_check, (dt, u, p, t) -> false)
     end
     cpu_kwargs = if ensemblealg isa EnsembleArrayAlgorithm && adaptive !== nothing
         (; kwargs..., adaptive)
