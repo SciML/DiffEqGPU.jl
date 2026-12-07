@@ -4,7 +4,7 @@ using SciMLBase: ODEProblem, ReturnCode, remake, solve
 include("utils.jl")
 
 function decay!(du, u, rate, t)
-    for i in eachindex(du, u)
+    for i in eachindex(du)
         du[i] = t - rate * u[i]
     end
     return nothing
