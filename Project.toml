@@ -34,6 +34,7 @@ UnPack = "3a884ed6-31ef-47d7-9d2a-63182c4928ed"
 ZygoteRules = "700de1a5-db45-46bc-99cf-38207098b444"
 
 [weakdeps]
+OrdinaryDiffEqCore = "bbf590c4-e513-4bbe-9b18-05decba2e5d8"
 Enzyme = "7da242da-08ed-463a-9acd-ee780be4f1d9"
 AMDGPU = "21141c5a-9bdb-4563-92ae-f87d6854732e"
 CUDA = "052768ef-5323-5732-b1bb-66c8b64840ba"
@@ -44,6 +45,7 @@ OpenCL = "08131aa3-fb12-5dee-8b74-c09406e224a2"
 oneAPI = "8f75cd03-7ff8-4ecb-9b8f-daf728133b1b"
 
 [extensions]
+OrdinaryDiffEqCoreExt = "OrdinaryDiffEqCore"
 EnzymeExt = "Enzyme"
 AMDGPUExt = ["AMDGPU"]
 CUDAExt = ["CUDA"]
@@ -54,6 +56,7 @@ OpenCLExt = ["OpenCL"]
 oneAPIExt = ["oneAPI"]
 
 [compat]
+OrdinaryDiffEqCore = "4"
 AMDGPU = "2"
 Adapt = "4"
 CUDA = "6"

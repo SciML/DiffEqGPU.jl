@@ -9,7 +9,7 @@ function SciMLBase.__solve(
             EnsembleKernelAlgorithm,
         };
         trajectories, batch_size = trajectories,
-        unstable_check = (dt, u, p, t) -> false, adaptive = nothing,
+        unstable_check = nothing, adaptive = nothing, independent_adaptivity = false,
         seed = nothing,
         rng = nothing,
         rng_func = SciMLBase.default_rng_func,
@@ -21,7 +21,20 @@ function SciMLBase.__solve(
         kwargs
     end
     adaptive = something(adaptive, true)
-    if trajectories == 1
+    if independent_adaptivity
+        ensemblealg isa EnsembleGPUArray && adaptive ||
+            throw(ArgumentError("Independent adaptivity requires EnsembleGPUArray and adaptive stepping."))
+        unstable_check === nothing ||
+            throw(ArgumentError("Independent adaptivity handles nonfinite trials internally."))
+        dt = get(kwargs, :dt, nothing)
+        if dt isa AbstractVector && length(dt) != trajectories
+            throw(DimensionMismatch("Pass one initial step size per trajectory."))
+        end
+    else
+        unstable_check = something(unstable_check, (dt, u, p, t) -> false)
+    end
+
+    if trajectories == 1 && !independent_adaptivity
         return SciMLBase.__solve(
             ensembleprob, alg, EnsembleSerial(); trajectories = 1,
             seed, rng, rng_func, cpu_kwargs...
@@ -40,7 +53,7 @@ function SciMLBase.__solve(
         master_rng = rng,
     )
 
-    cpu_trajectories = (
+    cpu_trajectories = !independent_adaptivity && (
             (
                 ensemblealg isa EnsembleGPUArray ||
                 ensemblealg isa EnsembleGPUKernel
@@ -99,7 +112,7 @@ function SciMLBase.__solve(
             ensembleprob, alg, ensemblealg,
             1:gpu_trajectories, adaptive;
             sim_seeds, rng_func, master_rng = rng,
-            unstable_check, kwargs...
+            unstable_check, independent_adaptivity, kwargs...
         )
         if cpu_work !== nothing
             wait(cpu_work.t)
@@ -109,16 +122,20 @@ function SciMLBase.__solve(
     end
 
     converged::Bool = false
-    u = ensembleprob.u_init === nothing ?
+    u = if independent_adaptivity && ensembleprob.reduction === SciMLBase.DEFAULT_REDUCTION
+        nothing
+    elseif ensembleprob.u_init === nothing
         similar(
             batch_solve(
-                ensembleprob, alg, ensemblealg, 1:batch_size, adaptive;
+                ensembleprob, alg, ensemblealg, 1:min(batch_size, gpu_trajectories), adaptive;
                 sim_seeds, rng_func, master_rng = rng,
-                unstable_check, kwargs...
+                unstable_check, independent_adaptivity, kwargs...
             ),
             0
-        ) :
+        )
+    else
         ensembleprob.u_init
+    end
 
     if nprocs() == 1
         # While pmap works, this makes much better error messages.
@@ -132,7 +149,7 @@ function SciMLBase.__solve(
                 batch_data = batch_solve(
                     ensembleprob, alg, ensemblealg, I, adaptive;
                     sim_seeds, rng_func, master_rng = rng,
-                    unstable_check, kwargs...
+                    unstable_check, independent_adaptivity, kwargs...
                 )
                 if ensembleprob.reduction !== SciMLBase.DEFAULT_REDUCTION
                     u, _ = ensembleprob.reduction(u, batch_data, I)
@@ -153,7 +170,7 @@ function SciMLBase.__solve(
                 x = batch_solve(
                     ensembleprob, alg, ensemblealg, I, adaptive;
                     sim_seeds, rng_func, master_rng = rng,
-                    unstable_check, kwargs...
+                    unstable_check, independent_adaptivity, kwargs...
                 )
                 yield()
                 if ensembleprob.reduction !== SciMLBase.DEFAULT_REDUCTION
@@ -277,7 +294,7 @@ function batch_solve(
         ensembleprob, alg,
         ensemblealg::Union{EnsembleArrayAlgorithm, EnsembleKernelAlgorithm}, I,
         adaptive;
-        sim_seeds = nothing,
+        sim_seeds = nothing, independent_adaptivity = false,
         rng_func = SciMLBase.default_rng_func,
         master_rng = nothing,
         kwargs...
@@ -352,7 +369,10 @@ function batch_solve(
                 ensembleprob.prob_func(ensembleprob.prob, ctx)
             end
         end
-        solutions = if !haskey(kwargs, :dt) && first(probs) isa SciMLBase.AbstractODEProblem &&
+        solutions = if independent_adaptivity
+            (; dt, options) = vector_time_batch_options(I; kwargs...)
+            solve_vector_time_batch(probs, alg, ensemblealg.backend; dt, options...)
+        elseif !haskey(kwargs, :dt) && first(probs) isa SciMLBase.AbstractODEProblem &&
                 any(prob -> get(prob.kwargs, :dt, nothing) !== nothing, probs)
             solve_array_dt_groups(ensembleprob, probs, alg, ensemblealg, I; adaptive, kwargs...)
         else
