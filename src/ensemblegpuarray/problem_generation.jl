@@ -22,6 +22,95 @@ function pack_ordinary_parameters(probs)
     end
 end
 
+# A `DynamicalODEFunction` (also used by `SecondOrderODEProblem`) has no single `f`: `f1`
+# gives the derivative of `v` and `f2` the derivative of `u`. Each column of the batched
+# state holds one trajectory's `ArrayPartition(v, u)` flattened to `[v; u]`, so split it
+# and call both halves, writing each derivative into its slice of `du`. Out-of-place
+# halves are copied element by element: concatenating them (e.g. with `vcat`) is generic
+# array code that doesn't compile for GPUs when a half returns a view of the state.
+struct DynamicalColumnRHS{iip, F1, F2}
+    f1::F1
+    f2::F2
+    n::Int # length of `v`
+end
+DynamicalColumnRHS{iip}(f1::F1, f2::F2, n) where {iip, F1, F2} =
+    DynamicalColumnRHS{iip, F1, F2}(f1, f2, n)
+
+@inline function (f::DynamicalColumnRHS{true})(du, u, p, t)
+    n = f.n
+    @views begin
+        v, x = u[1:n], u[(n + 1):end]
+        f.f1(du[1:n], v, x, p, t)
+        f.f2(du[(n + 1):end], v, x, p, t)
+    end
+    return nothing
+end
+
+@inline function (f::DynamicalColumnRHS{false})(du, u, p, t)
+    n = f.n
+    @views v, x = u[1:n], u[(n + 1):end]
+    dv = f.f1(v, x, p, t)
+    @inbounds for j in 1:n
+        du[j] = dv[j]
+    end
+    dx = f.f2(v, x, p, t)
+    @inbounds for j in 1:(length(du) - n)
+        du[n + j] = dx[j]
+    end
+    return nothing
+end
+
+column_rhs(f, prob) = f.f
+# The halves can be `ODEFunction`s, whose fields (like a `colorvec`) needn't be isbits.
+function column_rhs(f::SciMLBase.DynamicalODEFunction, prob)
+    iip = SciMLBase.isinplace(f)
+    f2 = iip && builtin_velocity(prob) ? copy_velocity! : unwrap_rhs(f.f2)
+    return DynamicalColumnRHS{iip}(unwrap_rhs(f.f1), f2, length(prob.u0.x[1]))
+end
+unwrap_rhs(f) = f isa SciMLBase.AbstractODEFunction ? f.f : f
+
+# A `SecondOrderODEProblem` fills in `f2` as `du .= v` (in place) or `v`, defined in
+# SciMLBase. The broadcast can throw a `DimensionMismatch`, and formatting its message in a
+# kernel doesn't compile with AMDGPU on Julia 1.10, so the in-place `f2` is replaced by a
+# loop, and `check_array_batch` checks the lengths on the host instead.
+function builtin_velocity(prob)
+    prob.problem_type isa SciMLBase.SecondOrderODEProblem || return false
+    return parentmodule(typeof(unwrap_rhs(prob.f.f2))) === SciMLBase
+end
+
+function copy_velocity!(dx, v, x, p, t)
+    for j in 1:length(dx)
+        dx[j] = v[j]
+    end
+    return nothing
+end
+
+# Every column is split where the first trajectory's state is, and the batched
+# `ODEFunction` has no mass matrix, so reject batches that would be solved wrongly.
+function check_array_batch(probs)
+    first(probs).f isa SciMLBase.DynamicalODEFunction || return nothing
+    nv, nu = map(length, first(probs).u0.x)
+    if builtin_velocity(first(probs)) && nv != nu
+        throw(ArgumentError("array ensembles need `v` and `u` of the same length for a `SecondOrderODEProblem`, got $nv and $nu"))
+    end
+    for prob in probs
+        if map(length, prob.u0.x) != (nv, nu)
+            throw(ArgumentError("array ensembles need the same lengths of `v` and `u` in every trajectory of a dynamical problem, got $((nv, nu)) and $(map(length, prob.u0.x))"))
+        end
+        if prob.f.mass_matrix != I
+            throw(ArgumentError("array ensembles don't support mass matrices for dynamical problems, only the identity"))
+        end
+    end
+    return nothing
+end
+
+# `DynamicalColumnRHS` always writes into `du`, so it runs in an in-place kernel. That
+# kernel leaves `u` writable: on the CPU, `@Const` wraps it in `Base.Experimental.Const`,
+# and broadcasting from a view of that (like the `du .= v` of a `SecondOrderODEProblem`)
+# throws a `MethodError` in Base's aliasing check.
+column_kernel(f, prob) = DiffEqBase.isinplace(prob) ? gpu_kernel : gpu_kernel_oop
+column_kernel(::DynamicalColumnRHS, prob) = dynamical_kernel
+
 function generate_problem(
         prob::SciMLBase.AbstractODEProblem,
         u0,
@@ -29,7 +118,7 @@ function generate_problem(
         jac_prototype,
         colorvec
     )
-    _f = let f = prob.f.f, kernel = DiffEqBase.isinplace(prob) ? gpu_kernel : gpu_kernel_oop
+    _f = let f = column_rhs(prob.f, prob), kernel = column_kernel(f, prob)
         function (du, u, p, t)
             version = get_backend(u)
             wgs = workgroupsize(version, size(u, 2))

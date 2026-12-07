@@ -51,6 +51,7 @@ function vectorized_map_solve(
         kwargs...
     )
 
+    check_array_batch(@view probs[1:length(I)])
     # Keep an n×1 matrix for singleton state batches (lower-level API contract).
     u0 = hcat([Array(probs[i].u0) for i in 1:length(I)]...)
     p = pack_ordinary_parameters([probs[i] for i in 1:length(I)])
