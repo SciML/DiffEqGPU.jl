@@ -9,16 +9,22 @@ function SciMLBase.__solve(
             EnsembleKernelAlgorithm,
         };
         trajectories, batch_size = trajectories,
-        unstable_check = (dt, u, p, t) -> false, adaptive = true,
+        unstable_check = (dt, u, p, t) -> false, adaptive = nothing,
         seed = nothing,
         rng = nothing,
         rng_func = SciMLBase.default_rng_func,
         kwargs...
     )
+    cpu_kwargs = if ensemblealg isa EnsembleArrayAlgorithm && adaptive !== nothing
+        (; kwargs..., adaptive)
+    else
+        kwargs
+    end
+    adaptive = something(adaptive, true)
     if trajectories == 1
         return SciMLBase.__solve(
             ensembleprob, alg, EnsembleSerial(); trajectories = 1,
-            seed, rng, rng_func, kwargs...
+            seed, rng, rng_func, cpu_kwargs...
         )
     end
 
@@ -74,7 +80,7 @@ function SciMLBase.__solve(
         function f()
             return SciMLBase.solve_batch(
                 ensembleprob, _alg, EnsembleThreads(), cpu_II, nothing,
-                ensemble_rng_state; kwargs...
+                ensemble_rng_state; cpu_kwargs...
             )
         end
 
@@ -346,77 +352,65 @@ function batch_solve(
                 ensembleprob.prob_func(ensembleprob.prob, ctx)
             end
         end
-        u0 = _hcat_batch([Array(probs[i].u0) for i in 1:length(I)])
-
-        if !all(
-                Base.Fix2(
-                    (prob1, prob2) -> isequal(prob1.tspan, prob2.tspan),
-                    probs[1]
-                ),
-                probs
-            )
-
-            # Requires prob.p to be isbits otherwise it wouldn't work with ParamWrapper
-            @assert all(prob -> isbits(prob.p), probs)
-
-            # Remaking the problem to normalize time span values..."
-            p = _hcat_batch([ParamWrapper(probs[i].p, probs[i].tspan) for i in 1:length(I)])
-
-            # Change the tspan of first problem to (0,1)
-            orig_prob = probs[1]
-            probs[1] = remake(
-                probs[1];
-                tspan = (zero(probs[1].tspan[1]), one(probs[1].tspan[2]))
-            )
-
-            sol,
-                solus = batch_solve_up(
-                ensembleprob, probs, alg, ensemblealg, I,
-                u0, p; adaptive, kwargs...
-            )
-
-            probs[1] = orig_prob
-
-            [
-                ensembleprob.output_func(
-                    SciMLBase.build_solution(
-                        probs[i], alg,
-                        map(
-                            t -> probs[i].tspan[1] +
-                                (
-                                probs[i].tspan[2] -
-                                    probs[i].tspan[1]
-                            ) *
-                                t,
-                            sol.t
-                        ), solus[i],
-                        stats = sol.stats,
-                        retcode = sol.retcode
-                    ),
-                    _make_ensemble_context(I[i], sim_seeds, rng_func, master_rng)
-                )[1]
-                    for i in 1:length(probs)
-            ]
+        solutions = if !haskey(kwargs, :dt) && first(probs) isa SciMLBase.AbstractODEProblem &&
+                any(prob -> get(prob.kwargs, :dt, nothing) !== nothing, probs)
+            solve_array_dt_groups(ensembleprob, probs, alg, ensemblealg, I; adaptive, kwargs...)
         else
-            p = pack_ordinary_parameters(probs)
-            sol,
-                solus = batch_solve_up(
-                ensembleprob, probs, alg, ensemblealg, I, u0, p;
-                adaptive, kwargs...
-            )
-            [
-                ensembleprob.output_func(
-                    SciMLBase.build_solution(
-                        probs[i], alg, sol.t,
-                        solus[i],
-                        stats = sol.stats,
-                        retcode = sol.retcode
-                    ),
-                    _make_ensemble_context(I[i], sim_seeds, rng_func, master_rng)
-                )[1]
-                    for i in 1:length(probs)
-            ]
+            solve_array_batch(ensembleprob, probs, alg, ensemblealg, I; adaptive, kwargs...)
         end
+        map(eachindex(solutions)) do i
+            ctx = _make_ensemble_context(I[i], sim_seeds, rng_func, master_rng)
+            return ensembleprob.output_func(solutions[i], ctx)[1]
+        end
+    end
+end
+
+array_step_group(prob) = (prob.tspan, get(prob.kwargs, :dt, nothing))
+
+function solve_array_dt_groups(ensembleprob, probs, alg, ensemblealg, I; kwargs...)
+    first_group = array_step_group(first(probs))
+    if all(prob -> isequal(array_step_group(prob), first_group), probs)
+        return solve_array_batch(ensembleprob, probs, alg, ensemblealg, I; kwargs...)
+    end
+
+    indices_by_group, order = ChainRulesCore.ignore_derivatives() do
+        groups = Dict{Tuple{Any, Any}, Vector{Int}}()
+        for (i, prob) in enumerate(probs)
+            push!(get!(Vector{Int}, groups, array_step_group(prob)), i)
+        end
+        indices = collect(values(groups))
+        indices, invperm(reduce(vcat, indices))
+    end
+    batches = map(indices_by_group) do indices
+        return solve_array_batch(ensembleprob, probs[indices], alg, ensemblealg, I[indices]; kwargs...)
+    end
+    return reduce(vcat, batches)[order]
+end
+
+function solve_array_batch(ensembleprob, probs, alg, ensemblealg, I; kwargs...)
+    u0 = _hcat_batch([Array(prob.u0) for prob in probs])
+    first_prob = first(probs)
+    shared_tspan = all(prob -> isequal(prob.tspan, first_prob.tspan), probs)
+    batched_probs, p = if shared_tspan
+        probs, pack_ordinary_parameters(probs)
+    else
+        @assert all(prob -> isbits(prob.p), probs)
+        params = _hcat_batch([ParamWrapper(prob.p, prob.tspan) for prob in probs])
+        t0, tf = first_prob.tspan
+        normalized = remake(first_prob; tspan = (zero(t0), one(tf)))
+        vcat(normalized, @view(probs[2:end])), params
+    end
+    sol, solus = batch_solve_up(ensembleprob, batched_probs, alg, ensemblealg, I, u0, p; kwargs...)
+
+    return map(eachindex(probs)) do i
+        prob = probs[i]
+        ts = if shared_tspan
+            sol.t
+        else
+            t0, tf = prob.tspan
+            map(t -> t0 + (tf - t0) * t, sol.t)
+        end
+        return SciMLBase.build_solution(prob, alg, ts, solus[i]; stats = sol.stats, retcode = sol.retcode)
     end
 end
 
