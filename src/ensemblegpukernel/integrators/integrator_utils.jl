@@ -44,6 +44,9 @@ end
     return tf
 end
 
+@inline _interpolation_dt(integrator) = integrator.dt
+@inline _interpolation_dt(integrator::GPURodas3I) = integrator.dtstep
+
 @inline function savevalues!(
         integrator::SciMLBase.AbstractODEIntegrator{
             AlgType,
@@ -68,11 +71,12 @@ end
     elseif saveat !== nothing
         saved = true
         savedexactly = true
+        dt = _interpolation_dt(integrator)
         while integrator.cur_t <= length(saveat) && saveat[integrator.cur_t] <= integrator.t
             savet = saveat[integrator.cur_t]
-            Θ = (savet - integrator.tprev) / integrator.dt
+            Θ = (savet - integrator.tprev) / dt
             @inbounds us[integrator.cur_t] = _ode_interpolant(
-                Θ, integrator.dt,
+                Θ, dt,
                 integrator.uprev, integrator
             )
             @inbounds ts[integrator.cur_t] = savet

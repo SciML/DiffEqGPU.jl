@@ -131,6 +131,17 @@ A `GPURosenbrock23` algorithm selector.
 struct GPURosenbrock23{AD} <: GPUODEImplicitAlgorithm{AD} end
 
 """
+GPURodas3()
+
+A specialized implementation of the `Rodas3` method specifically for kernel
+generation with EnsembleGPUKernel.
+
+Off-grid interpolation requires a nonsingular mass matrix. For fixed-step solves
+with a singular mass matrix, include the final time in `tstops` to land on it directly.
+"""
+struct GPURodas3{AD} <: GPUODEImplicitAlgorithm{AD} end
+
+"""
     GPURodas4(; autodiff = Val{true}())
 
 Fourth-order Rosenbrock method specialized for stiff `EnsembleGPUKernel` ODE solves.
@@ -154,6 +165,14 @@ A `GPURodas4` algorithm selector.
 `solve` throws when the problem does not provide GPU-compatible derivative information.
 """
 struct GPURodas4{AD} <: GPUODEImplicitAlgorithm{AD} end
+
+"""
+GPURodas42()
+
+A specialized implementation of the `Rodas42` method specifically for kernel
+generation with EnsembleGPUKernel.
+"""
+struct GPURodas42{AD} <: GPUODEImplicitAlgorithm{AD} end
 
 """
     GPURodas5P(; autodiff = Val{true}())
@@ -230,7 +249,7 @@ A `GPUKvaerno5` algorithm selector.
 """
 struct GPUKvaerno5{AD} <: GPUODEImplicitAlgorithm{AD} end
 
-for Alg in [:GPURosenbrock23, :GPURodas4, :GPURodas5P, :GPUKvaerno3, :GPUKvaerno5]
+for Alg in [:GPURosenbrock23, :GPURodas3, :GPURodas4, :GPURodas42, :GPURodas5P, :GPUKvaerno3, :GPUKvaerno5]
     @eval begin
         function $Alg(; autodiff = Val{true}())
             return $Alg{_unwrap_val(autodiff)}()
