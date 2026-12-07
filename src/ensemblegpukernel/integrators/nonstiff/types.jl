@@ -302,6 +302,8 @@ end
 #######################################################################################
 # Initialization of Integrators
 #######################################################################################
+@inline tsit5_adaptive_tableau(::Type{T}) where {T} = SimpleDiffEq._build_atsit5_caches(T)
+
 @inline function init(
         alg::Union{GPUTsit5, GPUTsit5IController}, f::F, IIP::Bool, u0::S, t0::T, dt::T,
         p::P, tstops::TS,
@@ -345,7 +347,7 @@ end
         callback::CB,
         saveat::ST
     ) where {F, P, S, T, N, TOL, TS, CB, ST}
-    cs, as, btildes, rs = SimpleDiffEq._build_atsit5_caches(T)
+    cs, as, btildes, rs = tsit5_adaptive_tableau(T)
 
     !IIP && @assert S <: SArray
 

@@ -44,6 +44,9 @@ if GROUP in ("CPU", "JLArrays", "CUDA", "AMDGPU")
     @time @safetestset "EnsembleGPUArray batched LU" begin
         include("ensemblegpuarray_lufact.jl")
     end
+    @time @safetestset "EnsembleGPUArray independent adaptive timesteps" begin
+        include("ensemblegpuarray_independent_adaptive.jl")
+    end
     @time @safetestset "EnsembleGPUArray trajectory timesteps" begin
         include("ensemblegpuarray_trajectory_dt.jl")
     end

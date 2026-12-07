@@ -1,8 +1,7 @@
 """
     GPUTsit5()
 
-Fifth-order Tsitouras Runge-Kutta method specialized for `EnsembleGPUKernel` ODE
-solves.
+Fifth-order Tsitouras Runge-Kutta method for GPU ODE ensembles.
 
 Use `GPUTsit5` as the ODE algorithm when solving an `EnsembleProblem` with
 `EnsembleGPUKernel`:
@@ -14,9 +13,10 @@ solve(
 )
 ```
 
-`GPUTsit5` supports the `EnsembleGPUKernel` restrictions, including out-of-place ODE
-functions over GPU-compatible static state containers. For a similar CPU implementation,
-see `SimpleATsit5` from SimpleDiffEq.jl.
+With `EnsembleGPUKernel`, the method accepts an out-of-place ODE function over GPU-compatible
+static state containers. With [`EnsembleGPUArray`](@ref), each ODE adapts independently and
+the RHS receives a view into a preallocated batch of vector states. For a similar CPU
+implementation, see `SimpleATsit5` from SimpleDiffEq.jl.
 
 # Returns
 
@@ -24,8 +24,7 @@ A `GPUTsit5` algorithm selector.
 
 # Throws
 
-The constructor has no runtime checks. `solve` throws when the problem is not compatible
-with the `EnsembleGPUKernel` restrictions.
+`solve` throws for problem features outside the selected ensemble algorithm's requirements.
 """
 struct GPUTsit5 <: GPUODEAlgorithm end
 

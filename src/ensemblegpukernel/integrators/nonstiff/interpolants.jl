@@ -369,6 +369,8 @@ end
     )
 end
 
+@inline tsit5_interpolation_weights(rs, Θ) = SimpleDiffEq.bθs(rs, Θ)
+
 @inline @muladd function _ode_interpolant(
         Θ, dt, y₀,
         integ::T
@@ -376,7 +378,7 @@ end
         T <:
         Union{GPUT5I, GPUAT5I},
     }
-    b1θ, b2θ, b3θ, b4θ, b5θ, b6θ, b7θ = SimpleDiffEq.bθs(integ.rs, Θ)
+    b1θ, b2θ, b3θ, b4θ, b5θ, b6θ, b7θ = tsit5_interpolation_weights(integ.rs, Θ)
     return y₀ +
         dt *
         (

@@ -26,9 +26,9 @@ struct EnsembleCPUArray <: EnsembleArrayAlgorithm end
 """
     EnsembleGPUArray(backend, cpu_offload = 0.2)
 
-An `EnsembleArrayAlgorithm` that uses one kernel per trajectory while storing the
-trajectories in a batched array. This is the appropriate choice when the ODE solver or
-right-hand side cannot be compiled into one fused `EnsembleGPUKernel` solve.
+An `EnsembleArrayAlgorithm` that stores trajectories in batched arrays and evaluates
+them in parallel. This is the appropriate choice when the ODE solver or right-hand side
+cannot be compiled into one fused `EnsembleGPUKernel` solve.
 
 # Fields
 
@@ -54,15 +54,16 @@ callbacks, or solver combinations throw when the ensemble is solved.
 
 # Per-trajectory timesteps
 
-For ODEs, set `dt` on the problem returned by `prob_func` to choose a physical timestep
-for each trajectory when `solve` omits `dt`. Batches with at least one problem-level
-timestep group trajectories with equal `dt` and `tspan` into one solve. A `dt` passed
-directly to `solve` overrides the problem settings and uses normalized time on
+With OrdinaryDiffEq.jl ODE solvers, set `dt` on the problem returned by `prob_func` to
+choose a physical timestep for each trajectory when `solve` omits `dt`. Batches with at
+least one problem-level timestep group trajectories with equal `dt` and `tspan` into one
+solve. A `dt` passed directly to `solve` overrides the problem settings and uses normalized time on
 `[0, 1]` for batches with different spans.
 Use `adaptive = false` for fixed steps. With adaptivity enabled, `dt` sets the initial
 step and each group adapts together.
 Use a small set of step sizes to retain large groups on the GPU.
-For independent adaptive stepping with a compatible solver, use [`EnsembleGPUKernel`](@ref).
+For independent adaptive stepping, use [`GPUTsit5`](@ref) as described below, or a
+compatible solver with [`EnsembleGPUKernel`](@ref).
 
 ```julia
 prob_func = (prob, ctx) -> remake(prob; dt = timesteps[ctx.sim_id])
@@ -72,6 +73,29 @@ sol = solve(
     trajectories = length(timesteps), adaptive = false
 )
 ```
+
+# Independent adaptive ODE solves
+
+Use [`GPUTsit5`](@ref) as the solver to give each trajectory its own adaptive timestep
+and error controller. The trajectories can have different physical time spans and
+initial timesteps. `dt` is a physical initial timestep, taken from `solve` or else from
+each trajectory problem. The state must be a nonempty floating-point vector with a common
+length and element type across trajectories. The right-hand side receives a column
+view of the state and can write into a derivative view or return a GPU-compatible vector.
+
+```julia
+sol = solve(
+    ensemble_prob, GPUTsit5(), EnsembleGPUArray(backend);
+    trajectories = 10_000, abstol = 1.0e-6, reltol = 1.0e-3, saveat = 0.1
+)
+```
+
+This mode runs all trajectories on the selected backend and supports explicit ODEs,
+scalar tolerances, step-size bounds, and `saveat` or `save_everystep` output. Device
+storage for `saveat` is sized to the longest sample grid in each batch. To save only
+the endpoints, pass `save_everystep = false`. For callbacks, `tstops`, or dense
+solution objects, use a compatible OrdinaryDiffEq solver with `EnsembleGPUArray`.
+Those solves share one adaptive controller among the trajectories solved together.
 
 # Limitations
 
