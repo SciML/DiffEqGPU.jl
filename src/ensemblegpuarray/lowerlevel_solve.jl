@@ -51,7 +51,13 @@ function vectorized_map_solve(
         kwargs...
     )
 
-    check_array_batch(@view probs[1:length(I)])
+    batch = @view probs[1:length(I)]
+    check_array_batch(batch)
+    # Unlike `solve`, this entry point integrates every column over the first time span.
+    if first(batch).f isa SciMLBase.DynamicalODEFunction &&
+            any(prob -> !isequal(prob.tspan, first(batch).tspan), batch)
+        throw(ArgumentError("`vectorized_map_solve` needs the same `tspan` for every dynamical problem; use `solve` with an `EnsembleProblem` for different time spans"))
+    end
     # Keep an n×1 matrix for singleton state batches (lower-level API contract).
     u0 = hcat([Array(probs[i].u0) for i in 1:length(I)]...)
     p = pack_ordinary_parameters([probs[i] for i in 1:length(I)])

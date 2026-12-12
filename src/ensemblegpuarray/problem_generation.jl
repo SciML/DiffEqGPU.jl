@@ -88,14 +88,21 @@ end
 # Every column is split where the first trajectory's state is, and the batched
 # `ODEFunction` has no mass matrix, so reject batches that would be solved wrongly.
 function check_array_batch(probs)
-    first(probs).f isa SciMLBase.DynamicalODEFunction || return nothing
-    nv, nu = map(length, first(probs).u0.x)
-    if builtin_velocity(first(probs)) && nv != nu
-        throw(ArgumentError("array ensembles need `v` and `u` of the same length for a `SecondOrderODEProblem`, got $nv and $nu"))
+    dynamical = first(probs).f isa SciMLBase.DynamicalODEFunction
+    if any(prob -> (prob.f isa SciMLBase.DynamicalODEFunction) != dynamical, probs)
+        throw(ArgumentError("array ensembles can't mix dynamical and ordinary problems"))
     end
+    dynamical || return nothing
+    nv, nu = map(length, first(probs).u0.x)
     for prob in probs
+        if !all(half -> half isa AbstractVector, prob.u0.x)
+            throw(ArgumentError("array ensembles need `v` and `u` to be vectors for a dynamical problem, got $(join(map(half -> typeof(half), prob.u0.x), " and "))"))
+        end
         if map(length, prob.u0.x) != (nv, nu)
             throw(ArgumentError("array ensembles need the same lengths of `v` and `u` in every trajectory of a dynamical problem, got $((nv, nu)) and $(map(length, prob.u0.x))"))
+        end
+        if builtin_velocity(prob) && nv != nu
+            throw(ArgumentError("array ensembles need `v` and `u` of the same length for a `SecondOrderODEProblem`, got $nv and $nu"))
         end
         if prob.f.mass_matrix != I
             throw(ArgumentError("array ensembles don't support mass matrices for dynamical problems, only the identity"))

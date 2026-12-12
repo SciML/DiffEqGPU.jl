@@ -2,7 +2,7 @@ using DiffEqGPU, StaticArrays
 using OrdinaryDiffEq: Tsit5
 using OrdinaryDiffEqRosenbrock: Rosenbrock23
 using SciMLBase: DynamicalODEFunction, DynamicalODEProblem, SecondOrderODEProblem,
-    ODEFunction, EnsembleProblem, EnsembleSerial, ReturnCode, remake, solve
+    ODEFunction, ODEProblem, EnsembleProblem, EnsembleSerial, ReturnCode, remake, solve
 using LinearAlgebra: Diagonal
 using Test
 
@@ -118,6 +118,11 @@ time_probs = [
         @test collect(sol.u[i].u[end]) ≈ exact_t(starts[i], starts[i] + durations[i]) atol = 1.0f-3
         @test collect(sol.u[i].u[end]) ≈ collect(ref.u[i].u[end]) atol = 1.0f-3
     end
+    # the lower-level API integrates every column over the first time span
+    batch = [remake(prob; tspan = (starts[i], starts[i] + durations[i])) for i in eachindex(ks)]
+    @test_throws ArgumentError DiffEqGPU.vectorized_map_solve(
+        batch, Tsit5(), ensemble, 1:length(batch), true; abstol = 1.0f-7, reltol = 1.0f-7
+    )
 end
 
 # halves wrapped in `ODEFunction`s with non-isbits fields must still compile for kernels
@@ -184,12 +189,26 @@ end
     v_longer_oop = fill(SecondOrderODEProblem{false}(zero_acc, Float32[1, 2], Float32[0], tspan), 2)
     mf = DynamicalODEFunction{true}(dv!, dx!; mass_matrix = Diagonal(Float32[2, 1]))
     mass = fill(DynamicalODEProblem(mf, Float32[0], Float32[0], tspan, p), 2) # 1 runs serially
+    # every column runs the first problem's right-hand side
+    v_shorter_second = [
+        DynamicalODEProblem{true}(zero_acc!, zero_acc!, Float32[1], Float32[0, 0], tspan),
+        SecondOrderODEProblem{true}(zero_acc!, Float32[1], Float32[0, 0], tspan),
+    ]
+    one_rate!(du, u, p, t) = (fill!(du, 1.0f0); nothing)
+    ordinary = ODEProblem{true}(one_rate!, Float32[0, 0], tspan)
+    dynamical = DynamicalODEProblem{true}(zero_acc!, zero_acc!, Float32[1], Float32[0], tspan)
+    # each column holds `[v; u]` as a vector
+    matrices = fill(DynamicalODEProblem{true}(zero_acc!, zero_acc!, zeros(Float32, 2, 2), zeros(Float32, 2, 2), tspan), 2)
     @testset "$name" for (name, alg, probs) in [
             ("different widths", Tsit5(), widths), ("different u widths", Tsit5(), u_widths),
             ("SecondOrderODEProblem, v longer", Tsit5(), v_longer),
             ("SecondOrderODEProblem, v shorter", Tsit5(), v_shorter),
             ("SecondOrderODEProblem oop, v longer", Tsit5(), v_longer_oop),
             ("mass matrix", Rosenbrock23(), mass),
+            ("SecondOrderODEProblem second, v shorter", Tsit5(), v_shorter_second),
+            ("ordinary, then dynamical", Tsit5(), [ordinary, dynamical]),
+            ("dynamical, then ordinary", Tsit5(), [dynamical, ordinary]),
+            ("matrix v and u", Tsit5(), matrices),
         ]
         ens = EnsembleProblem(
             probs[1]; prob_func = (prob, ctx) -> probs[ctx.sim_id], safetycopy = false
