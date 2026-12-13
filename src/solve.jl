@@ -352,6 +352,7 @@ function batch_solve(
                 ensembleprob.prob_func(ensembleprob.prob, ctx)
             end
         end
+        check_array_batch(probs)
         solutions = if !haskey(kwargs, :dt) && first(probs) isa SciMLBase.AbstractODEProblem &&
                 any(prob -> get(prob.kwargs, :dt, nothing) !== nothing, probs)
             solve_array_dt_groups(ensembleprob, probs, alg, ensemblealg, I; adaptive, kwargs...)
