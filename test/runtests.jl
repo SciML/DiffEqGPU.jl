@@ -44,6 +44,9 @@ if GROUP in ("CPU", "JLArrays", "CUDA", "AMDGPU")
     @time @safetestset "EnsembleGPUArray batched LU" begin
         include("ensemblegpuarray_lufact.jl")
     end
+    @time @safetestset "EnsembleGPUArray trajectory timesteps" begin
+        include("ensemblegpuarray_trajectory_dt.jl")
+    end
 end
 
 if GROUP == "CPU" || GROUP in SUPPORTS_LUFACT
@@ -132,6 +135,12 @@ if GROUP in SUPPORTS_DOUBLE_PRECISION
     =#
 end
 
+if GROUP in ("JLArrays", "OpenCL", "CUDA", "AMDGPU", "Metal")
+    @time @safetestset "EnsembleGPUArray DynamicalODEFunction" begin
+        include("ensemblegpuarray_dynamical.jl")
+    end
+end
+
 if GROUP == "CPU"
     @time @safetestset "Public generic interfaces" begin
         include("public_interface.jl")
@@ -141,6 +150,9 @@ if GROUP == "CPU"
     end
     @time @safetestset "EnsembleGPUArray scalar batch parameters" begin
         include("ensemblegpuarray_scalar_batch.jl")
+    end
+    @time @safetestset "EnsembleGPUArray DynamicalODEFunction" begin
+        include("ensemblegpuarray_dynamical.jl")
     end
     @time @safetestset "Kernel ensemble host storage" begin
         include("gpu_kernel_de/host_fastpath.jl")

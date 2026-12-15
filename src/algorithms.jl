@@ -52,6 +52,27 @@ An `EnsembleGPUArray` algorithm selector.
 The constructor itself does not validate backend support. Unsupported right-hand sides,
 callbacks, or solver combinations throw when the ensemble is solved.
 
+# Per-trajectory timesteps
+
+For ODEs, set `dt` on the problem returned by `prob_func` to choose a physical timestep
+for each trajectory when `solve` omits `dt`. Batches with at least one problem-level
+timestep group trajectories with equal `dt` and `tspan` into one solve. A `dt` passed
+directly to `solve` overrides the problem settings and uses normalized time on
+`[0, 1]` for batches with different spans.
+Use `adaptive = false` for fixed steps. With adaptivity enabled, `dt` sets the initial
+step and each group adapts together.
+Use a small set of step sizes to retain large groups on the GPU.
+For independent adaptive stepping with a compatible solver, use [`EnsembleGPUKernel`](@ref).
+
+```julia
+prob_func = (prob, ctx) -> remake(prob; dt = timesteps[ctx.sim_id])
+ensemble_prob = EnsembleProblem(prob; prob_func)
+sol = solve(
+    ensemble_prob, Tsit5(), EnsembleGPUArray(backend);
+    trajectories = length(timesteps), adaptive = false
+)
+```
+
 # Limitations
 
 `EnsembleGPUArray` requires being able to generate a kernel for `f` using
@@ -81,11 +102,14 @@ This introduces the following limitations on its usage:
     approach.
   - To use multiple GPUs over clusters, one must manually set up one process per GPU. See
     the multi-GPU tutorial for more details.
+  - For a `DynamicalODEProblem` or `SecondOrderODEProblem`, every trajectory must be
+    dynamical, `v` and `u` must be vectors of the same lengths in every trajectory, and
+    the mass matrix must be the identity. For a `SecondOrderODEProblem`, `v` and `u` must
+    also have the same length. Other batches throw an `ArgumentError`.
 
 !!! warn
 
-    Callbacks with `terminate!` do not work well with `EnsembleGPUArray` because the entire
-    integration halts when any trajectory halts. Use with caution.
+    A callback that calls `terminate!` stops all trajectories sharing that solve.
 
 # Examples
 
