@@ -68,19 +68,26 @@ end
     elseif saveat !== nothing
         saved = true
         savedexactly = true
-        while integrator.cur_t <= length(saveat) && saveat[integrator.cur_t] <= integrator.t
-            savet = saveat[integrator.cur_t]
-            Θ = (savet - integrator.tprev) / integrator.dt
-            @inbounds us[integrator.cur_t] = _ode_interpolant(
-                Θ, integrator.dt,
-                integrator.uprev, integrator
-            )
-            @inbounds ts[integrator.cur_t] = savet
-            integrator.cur_t += 1
-        end
+        _save_saveat_through!(integrator, ts, us, integrator.t)
     end
 
     return saved, savedexactly
+end
+
+# Interpolate and store the pending `saveat` points up to and including `t`.
+@inline function _save_saveat_through!(integrator, ts, us, t)
+    saveat = integrator.saveat
+    while integrator.cur_t <= length(saveat) && saveat[integrator.cur_t] <= t
+        savet = saveat[integrator.cur_t]
+        Θ = (savet - integrator.tprev) / integrator.dt
+        @inbounds us[integrator.cur_t] = _ode_interpolant(
+            Θ, integrator.dt,
+            integrator.uprev, integrator
+        )
+        @inbounds ts[integrator.cur_t] = savet
+        integrator.cur_t += 1
+    end
+    return nothing
 end
 
 @inline function DiffEqBase.terminate!(
@@ -269,6 +276,9 @@ end
         cb_time, prev_sign, event_idx, ts,
         us
     ) where {AlgType <: GPUODEAlgorithm, IIP, S, T}
+    # The Rodas and Hermite interpolants read the end-of-step state from `integrator.u`,
+    # which moving to the event overwrites, so `saveat` points are interpolated first.
+    integrator.saveat === nothing || _save_saveat_through!(integrator, ts, us, cb_time)
     DiffEqBase.change_t_via_interpolation!(integrator, cb_time)
 
     # The new absolute-time callback handling can leave dtnew ≈ 0 when
