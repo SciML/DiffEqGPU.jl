@@ -181,6 +181,9 @@ if GROUP in ("CPU", "CUDA")
     @time @safetestset "GPUKvaerno fixed-step dense output" begin
         include("gpu_kernel_de/stiff_ode/gpu_ode_kvaerno_dense_output.jl")
     end
+    @time @safetestset "ContinuousCallback event right after a tstop" begin
+        include("gpu_kernel_de/event_after_tstop.jl")
+    end
 end
 
 if GROUP == "JLArrays"
