@@ -23,6 +23,7 @@
         ##Advance the integrator
         integ.t += dt
     end
+    integ.dtstep = dt
 
     k1 = f(uprev, p, t)
     integ.u_modified = false
