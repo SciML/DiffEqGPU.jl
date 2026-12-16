@@ -24,12 +24,8 @@
         integ.t += dt
     end
 
-    if integ.u_modified
-        k1 = f(uprev, p, t)
-        integ.u_modified = false
-    else
-        @inbounds k1 = integ.k1
-    end
+    k1 = f(uprev, p, t)
+    integ.u_modified = false
 
     ## Build nlsolver
 
@@ -79,7 +75,7 @@
     k2 = z₄ ./ dt
 
     @inbounds begin # Necessary for interpolation
-        integ.k1 = f(integ.u, p, integ.t)
+        integ.k1 = k1
         integ.k2 = k2
     end
 

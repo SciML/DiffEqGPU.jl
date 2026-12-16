@@ -24,16 +24,13 @@ saveat = [1.0, 2.0, 5.0]
 exact = [SVector(40.0, -10.0), SVector(25.0, -20.0), SVector(40.0, 10.0)]
 
 @testset "saveat before an event in the same step" begin
-    # Dense output of the fixed-step Kvaerno solvers is inexact even without an event.
     algs = (
         GPUTsit5(), GPUVern7(), GPUVern9(), GPURosenbrock23(), GPURodas4(), GPURodas5P(),
+        GPUKvaerno3(), GPUKvaerno5(),
     )
-    adaptive_algs = (algs..., GPUKvaerno3(), GPUKvaerno5())
-    cases = [
-        ((alg, false) for alg in algs)...
-        ((alg, true) for alg in adaptive_algs)...
-    ]
-    @testset "$(nameof(typeof(alg))), adaptive = $adaptive" for (alg, adaptive) in cases
+    @testset "$(nameof(typeof(alg))), adaptive = $adaptive" for alg in algs,
+            adaptive in (false, true)
+
         sol = solve(
             EnsembleProblem(prob, safetycopy = false), alg, EnsembleGPUKernel(backend);
             trajectories = 2, adaptive, dt = 3.5, saveat, callback = cb,

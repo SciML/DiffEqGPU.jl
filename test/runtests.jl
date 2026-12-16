@@ -172,6 +172,9 @@ if GROUP in ("CPU", "CUDA")
     @time @safetestset "saveat before a ContinuousCallback event" begin
         include("gpu_kernel_de/saveat_before_event.jl")
     end
+    @time @safetestset "GPUKvaerno fixed-step dense output" begin
+        include("gpu_kernel_de/stiff_ode/gpu_ode_kvaerno_dense_output.jl")
+    end
 end
 
 if GROUP == "JLArrays"
