@@ -169,6 +169,9 @@ if GROUP == "CPU"
 end
 
 if GROUP in ("CPU", "CUDA")
+    @time @safetestset "saveat in a step shortened by a tstop" begin
+        include("gpu_kernel_de/saveat_tstops.jl")
+    end
     @time @safetestset "saveat before a ContinuousCallback event" begin
         include("gpu_kernel_de/saveat_before_event.jl")
     end

@@ -74,14 +74,21 @@ end
     return saved, savedexactly
 end
 
+# Size of the latest step, from `tprev` to its end before any callback moved `t`. The
+# adaptive integrators keep it in `dt`; the fixed-step ones keep the requested step size
+# there, which a step that ends at a tstop does not cover in full.
+@inline _step_dt(integrator) = hasfield(typeof(integrator), :dtstep) ?
+    integrator.dtstep : integrator.dt
+
 # Interpolate and store the pending `saveat` points up to and including `t`.
 @inline function _save_saveat_through!(integrator, ts, us, t)
     saveat = integrator.saveat
+    dt = _step_dt(integrator)
     while integrator.cur_t <= length(saveat) && saveat[integrator.cur_t] <= t
         savet = saveat[integrator.cur_t]
-        Θ = (savet - integrator.tprev) / integrator.dt
+        Θ = (savet - integrator.tprev) / dt
         @inbounds us[integrator.cur_t] = _ode_interpolant(
-            Θ, integrator.dt,
+            Θ, dt,
             integrator.uprev, integrator
         )
         @inbounds ts[integrator.cur_t] = savet
@@ -205,10 +212,11 @@ end
         },
         t
     ) where {AlgType <: GPUODEAlgorithm, IIP, S, T}
-    θ = (t - integrator.tprev) / integrator.dt
+    dt = _step_dt(integrator)
+    θ = (t - integrator.tprev) / dt
     b1θ, b2θ, b3θ, b4θ, b5θ, b6θ, b7θ = SimpleDiffEq.bθs(integrator.rs, θ)
     return integrator.uprev +
-        integrator.dt *
+        dt *
         (
         b1θ * integrator.k1 + b2θ * integrator.k2 + b3θ * integrator.k3 +
             b4θ * integrator.k4 + b5θ * integrator.k5 + b6θ * integrator.k6 +
@@ -451,7 +459,7 @@ end
         # If there was a previous event, nudge tprev on the right
         # side of the root (if necessary) to avoid repeat detection
         if abs(bottom_condition - integrator.last_event_error) <= callback.abstol
-            bottom_t = integrator.tprev + integrator.dt * callback.repeat_nudge
+            bottom_t = integrator.tprev + _step_dt(integrator) * callback.repeat_nudge
             bottom_condition = DiffEqBase.get_condition(integrator, callback, bottom_t)
         end
     end

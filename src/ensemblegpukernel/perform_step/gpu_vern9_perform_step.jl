@@ -31,6 +31,7 @@
         ##Advance the integrator
         integ.t += dt
     end
+    integ.dtstep = dt
 
     # Note: Vern9 is not FSAL, k1 must always be recomputed
     k1 = f(uprev, p, t)

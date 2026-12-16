@@ -25,6 +25,7 @@
         ##Advance the integrator
         integ.t += dt
     end
+    integ.dtstep = dt
 
     # Note: Vern7 is not FSAL, k1 must always be recomputed
     k1 = f(uprev, p, t)
