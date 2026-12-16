@@ -165,6 +165,12 @@ if GROUP == "CPU"
     end
 end
 
+if GROUP in ("CPU", "CUDA")
+    @time @safetestset "saveat before a ContinuousCallback event" begin
+        include("gpu_kernel_de/saveat_before_event.jl")
+    end
+end
+
 if GROUP == "JLArrays"
     @time @safetestset "GPU callback event detection" begin
         include("callback_event_detection.jl")
