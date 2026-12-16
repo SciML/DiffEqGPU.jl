@@ -44,6 +44,21 @@ end
     return tf
 end
 
+# A step that ends at a tstop marks it as reached. When a callback then moves `t` back to
+# before that tstop, make it pending again and keep the next adaptive step from passing it.
+@inline function _restore_tstop_after_t!(integ)
+    tstops = integ.tstops
+    (tstops === nothing || integ.tstops_idx == 1) && return nothing
+    stop = @inbounds tstops[integ.tstops_idx - 1]
+    if integ.t < stop
+        integ.tstops_idx -= 1
+        if hasfield(typeof(integ), :dtnew)
+            integ.dtnew = min(integ.dtnew, stop - integ.t)
+        end
+    end
+    return nothing
+end
+
 @inline function savevalues!(
         integrator::SciMLBase.AbstractODEIntegrator{
             AlgType,
@@ -62,8 +77,12 @@ end
     if saveat === nothing && save_everystep
         saved = true
         savedexactly = true
-        @inbounds us[integrator.step_idx] = integrator.u
-        @inbounds ts[integrator.step_idx] = integrator.t
+        # The rows are allocated from `dt` and `tstops`. Events and a last step past the end of
+        # the time span can take more steps than that.
+        if integrator.step_idx <= length(us)
+            @inbounds us[integrator.step_idx] = integrator.u
+            @inbounds ts[integrator.step_idx] = integrator.t
+        end
         integrator.step_idx += 1
     elseif saveat !== nothing
         saved = true
@@ -288,6 +307,7 @@ end
     # which moving to the event overwrites, so `saveat` points are interpolated first.
     integrator.saveat === nothing || _save_saveat_through!(integrator, ts, us, cb_time)
     DiffEqBase.change_t_via_interpolation!(integrator, cb_time)
+    _restore_tstop_after_t!(integrator)
 
     # The new absolute-time callback handling can leave dtnew ≈ 0 when
     # the step controller clamped it at tf before the callback moved t back.
