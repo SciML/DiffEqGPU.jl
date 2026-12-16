@@ -487,6 +487,9 @@ end
     else
         zero_func(abst, p = nothing) = DiffEqBase.get_condition(integrator, callback, abst)
         callback_t = gpu_find_root(zero_func, (bottom_t, top_t), callback.rootfind)
+        # The sign changes after `bottom_t`. An event at `tprev` itself would leave `t` where
+        # the previous step ended and run the discrete callbacks there a second time.
+        callback_t = max(callback_t, nextfloat(integrator.tprev))
         residual = zero_func(callback_t)
     end
 
