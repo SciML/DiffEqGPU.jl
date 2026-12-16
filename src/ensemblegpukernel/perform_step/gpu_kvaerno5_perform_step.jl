@@ -36,7 +36,7 @@
     ## Build nlsolver
 
     nlsolver = build_nlsolver(
-        integ.alg, integ.u, integ.p, integ.t, integ.dt, integ.f,
+        integ.alg, integ.u, integ.p, t, dt, integ.f,
         integ.tab.γ,
         integ.tab.c3
     )
@@ -50,7 +50,7 @@
     ##### Step 2
     @set! nlsolver.z = z₁
     @set! nlsolver.tmp = uprev + γ * z₁
-    @set! nlsolver.c = γ
+    @set! nlsolver.c = 2γ
 
     nlsolver = nlsolve(nlsolver, integ)
 
@@ -110,7 +110,7 @@
     k2 = z₇ ./ dt
 
     @inbounds begin # Necessary for interpolation
-        integ.k1 = f(integ.u, p, t)
+        integ.k1 = f(integ.u, p, integ.t)
         integ.k2 = k2
     end
 
@@ -174,7 +174,7 @@ end
         ##### Step 2
         @set! nlsolver.z = z₁
         @set! nlsolver.tmp = uprev + γ * z₁
-        @set! nlsolver.c = γ
+        @set! nlsolver.c = 2γ
 
         nlsolver = nlsolve(nlsolver, integ)
         z₂ = nlsolver.z
