@@ -349,6 +349,16 @@ end
     return true, saved_in_cb
 end
 
+# Apply the callback at position `idx`. Recursion over the tuple keeps the call static when the
+# callbacks have different types.
+@inline function _apply_callback_at!(integrator, idx, callbacks::Tuple{Any}, args...)
+    return apply_callback!(integrator, callbacks[1], args...)
+end
+@inline function _apply_callback_at!(integrator, idx, callbacks::Tuple, args...)
+    return idx == 1 ? apply_callback!(integrator, callbacks[1], args...) :
+        _apply_callback_at!(integrator, idx - 1, Base.tail(callbacks), args...)
+end
+
 @inline function handle_callbacks!(
         integrator::SciMLBase.AbstractODEIntegrator{
             AlgType,
@@ -379,9 +389,8 @@ end
             integrator.event_last_time = idx
             integrator.vector_event_last_time = event_idx
             continuous_modified,
-                saved_in_cb = apply_callback!(
-                integrator,
-                continuous_callbacks[1],
+                saved_in_cb = _apply_callback_at!(
+                integrator, idx, continuous_callbacks,
                 time, upcrossing,
                 event_idx, ts, us
             )

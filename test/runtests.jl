@@ -184,6 +184,9 @@ if GROUP in ("CPU", "CUDA")
     @time @safetestset "ContinuousCallback event right after a tstop" begin
         include("gpu_kernel_de/event_after_tstop.jl")
     end
+    @time @safetestset "Multiple ContinuousCallbacks" begin
+        include("gpu_kernel_de/multiple_continuous_callbacks.jl")
+    end
 end
 
 if GROUP == "JLArrays"
