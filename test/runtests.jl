@@ -184,6 +184,9 @@ if GROUP in ("CPU", "CUDA")
     @time @safetestset "ContinuousCallback event right after a tstop" begin
         include("gpu_kernel_de/event_after_tstop.jl")
     end
+    @time @safetestset "Multiple ContinuousCallbacks" begin
+        include("gpu_kernel_de/multiple_continuous_callbacks.jl")
+    end
 end
 
 if GROUP == "JLArrays"
@@ -198,7 +201,7 @@ if GROUP in ("CUDA", "JLArrays")
     end
 end
 
-if GROUP == "CUDA"
+if GROUP in ("CPU", "CUDA")
     @testset "Callbacks" begin
         # Causes dynamic function invocation
         @time @safetestset "GPU Kernelized Non Stiff ODE ContinuousCallback" begin
@@ -207,6 +210,11 @@ if GROUP == "CUDA"
         @time @safetestset "GPU Kernelized Stiff ODE ContinuousCallback" begin
             include("gpu_kernel_de/stiff_ode/gpu_ode_continuous_callbacks.jl")
         end
+    end
+end
+
+if GROUP == "CUDA"
+    @testset "SDE" begin
         # device Random not implemented yet
         @time @safetestset "GPU Kernelized SDE Regression" begin
             include("gpu_kernel_de/gpu_sde_regression.jl")
