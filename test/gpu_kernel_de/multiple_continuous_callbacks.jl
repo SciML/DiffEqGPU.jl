@@ -21,3 +21,34 @@ distinct = CallbackSet(
     )
     @test all(trajectory -> trajectory.u[end][2] == 11, sol.u)
 end
+
+# Whether the state at the event rounds to the far side of the root depends on the last bits of
+# the solution, so many nearby drop heights are solved.
+fall(u, p, t) = SVector(u[2], -oftype(u[2], 10))
+height(u, t, integrator) = u[1]
+bounce!(integrator) = integrator.u = SVector(integrator.u[1], -integrator.u[2])
+bounce = ContinuousCallback(height, bounce!; save_positions = (false, false))
+
+@testset "Equal callbacks bounce once, $(nameof(typeof(alg))), adaptive = $adaptive" for alg in
+        (GPUTsit5(), GPUVern7(), GPUVern9()), adaptive in (false, true)
+
+    heights = range(45.0f0, 45.5f0; length = 5000)
+    tf = 9.5f0
+    prob = ODEProblem{false}(fall, SVector(45.0f0, 0.0f0), (0.0f0, tf))
+    sol = solve(
+        EnsembleProblem(
+            prob; safetycopy = false,
+            prob_func = (prob, ctx) -> remake(prob, u0 = SVector(heights[ctx.sim_id], 0.0f0))
+        ),
+        alg, EnsembleGPUKernel(backend, 0.0);
+        trajectories = length(heights), adaptive, dt = 0.1f0, merge_callbacks = true,
+        callback = CallbackSet(bounce, bounce), save_everystep = false
+    )
+    errors = map(heights, sol.u) do h, trajectory
+        fall_time = sqrt(Float64(h) / 5)
+        since_top = mod(tf + fall_time, 2 * fall_time) - fall_time
+        abs(trajectory.u[end][1] - (h - 5 * since_top^2))
+    end
+    # An undone or missed bounce changes the final height by more than 10.
+    @test maximum(errors) < 0.1
+end

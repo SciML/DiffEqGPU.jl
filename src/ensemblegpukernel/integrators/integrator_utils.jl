@@ -303,15 +303,17 @@ end
         cb_time, prev_sign, event_idx, ts,
         us
     ) where {AlgType <: GPUODEAlgorithm, IIP, S, T}
+    state_t, state = _event_state(integrator, callback, cb_time, prev_sign)
     # An event at `tprev` itself would leave `t` where the previous step ended and run the
     # discrete callbacks there a second time, so `t` moves on by one floating-point number.
-    # The state stays the one at `cb_time`: past the root, another callback with the same
+    # The state stays the one before the root: past it, another callback with the same
     # condition would see the sign change again.
-    event_t = max(cb_time, nextfloat(integrator.tprev))
+    event_t = max(state_t, nextfloat(integrator.tprev))
     # The Rodas and Hermite interpolants read the end-of-step state from `integrator.u`,
     # which moving to the event overwrites, so `saveat` points are interpolated first.
     integrator.saveat === nothing || _save_saveat_through!(integrator, ts, us, event_t)
-    DiffEqBase.change_t_via_interpolation!(integrator, cb_time)
+    DiffEqBase.change_t_via_interpolation!(integrator, state_t)
+    integrator.u = state
     integrator.t = event_t
     _restore_tstop_after_t!(integrator)
 
@@ -544,6 +546,32 @@ end
     return nothing
 end
 
+@inline function _state_at(integrator, t)
+    return if t == integrator.t
+        integrator.u
+    elseif t == integrator.tprev
+        integrator.uprev
+    else
+        integrator(t)
+    end
+end
+
+# The time and state to apply an event at. `LeftRootFind` promises a state before the root, but
+# the interpolant evaluated here can round differently than inside root finding, depending on
+# where the compiler fuses multiply-adds. While the state is past the root, move back towards
+# `tprev` in steps that double from one floating-point number.
+@inline function _event_state(integrator, callback, t, prev_sign)
+    u = _state_at(integrator, t)
+    callback.rootfind == SciMLBase.LeftRootFind || return t, u
+    shift = eps(t)
+    while t > integrator.tprev && prev_sign * callback.condition(u, t, integrator) < 0
+        t = max(t - shift, integrator.tprev)
+        u = _state_at(integrator, t)
+        shift += shift
+    end
+    return t, u
+end
+
 @inline function DiffEqBase.get_condition(
         integrator::SciMLBase.AbstractODEIntegrator{
             AlgType,
@@ -555,12 +583,5 @@ end
     ) where {
         AlgType <: GPUODEAlgorithm, IIP, S, T,
     }
-    if abst == integrator.t
-        tmp = integrator.u
-    elseif abst == integrator.tprev
-        tmp = integrator.uprev
-    else
-        tmp = integrator(abst)
-    end
-    return callback.condition(tmp, abst, integrator)
+    return callback.condition(_state_at(integrator, abst), abst, integrator)
 end
