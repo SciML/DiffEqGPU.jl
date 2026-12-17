@@ -303,10 +303,16 @@ end
         cb_time, prev_sign, event_idx, ts,
         us
     ) where {AlgType <: GPUODEAlgorithm, IIP, S, T}
+    # An event at `tprev` itself would leave `t` where the previous step ended and run the
+    # discrete callbacks there a second time, so `t` moves on by one floating-point number.
+    # The state stays the one at `cb_time`: past the root, another callback with the same
+    # condition would see the sign change again.
+    event_t = max(cb_time, nextfloat(integrator.tprev))
     # The Rodas and Hermite interpolants read the end-of-step state from `integrator.u`,
     # which moving to the event overwrites, so `saveat` points are interpolated first.
-    integrator.saveat === nothing || _save_saveat_through!(integrator, ts, us, cb_time)
+    integrator.saveat === nothing || _save_saveat_through!(integrator, ts, us, event_t)
     DiffEqBase.change_t_via_interpolation!(integrator, cb_time)
+    integrator.t = event_t
     _restore_tstop_after_t!(integrator)
 
     # The new absolute-time callback handling can leave dtnew ≈ 0 when
@@ -507,9 +513,6 @@ end
     else
         zero_func(abst, p = nothing) = DiffEqBase.get_condition(integrator, callback, abst)
         callback_t = gpu_find_root(zero_func, (bottom_t, top_t), callback.rootfind)
-        # The sign changes after `bottom_t`. An event at `tprev` itself would leave `t` where
-        # the previous step ended and run the discrete callbacks there a second time.
-        callback_t = max(callback_t, nextfloat(integrator.tprev))
         residual = zero_func(callback_t)
     end
 
