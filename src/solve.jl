@@ -1,4 +1,4 @@
-function SciMLBase.__solve(
+Base.@constprop :aggressive function SciMLBase.__solve(
         ensembleprob::SciMLBase.AbstractEnsembleProblem,
         alg::Union{
             SciMLBase.AbstractDEAlgorithm, Nothing,
@@ -9,12 +9,12 @@ function SciMLBase.__solve(
             EnsembleKernelAlgorithm,
         };
         trajectories, batch_size = trajectories,
-        unstable_check = (dt, u, p, t) -> false, adaptive = nothing,
+        unstable_check::UC = (dt, u, p, t) -> false, adaptive = nothing,
         seed = nothing,
         rng = nothing,
-        rng_func = SciMLBase.default_rng_func,
+        rng_func::RF = SciMLBase.default_rng_func,
         kwargs...
-    )
+    ) where {UC, RF}
     cpu_kwargs = if ensemblealg isa EnsembleArrayAlgorithm && adaptive !== nothing
         (; kwargs..., adaptive)
     else
@@ -55,8 +55,7 @@ function SciMLBase.__solve(
         throw(ArgumentError("GPUTsit5IController requires cpu_offload = 0."))
     end
 
-    num_batches = gpu_trajectories ÷ batch_size
-    num_batches * batch_size != gpu_trajectories && (num_batches += 1)
+    num_batches = cld(gpu_trajectories, batch_size)
 
     cpu_work = if cpu_trajectories != 0 &&
             ensembleprob.reduction === SciMLBase.DEFAULT_REDUCTION
@@ -201,6 +200,7 @@ _kernel_record(prob) = prob
 end
 
 @inline function _ensemble_problem_fields_isbits(prob)
+    all(isbitstype, fieldtypes(typeof(prob))) && return true
     @inbounds for i in 1:nfields(prob)
         isbits(getfield(prob, i)) || return false
     end
@@ -278,10 +278,10 @@ function batch_solve(
         ensemblealg::Union{EnsembleArrayAlgorithm, EnsembleKernelAlgorithm}, I,
         adaptive;
         sim_seeds = nothing,
-        rng_func = SciMLBase.default_rng_func,
+        rng_func::RF = SciMLBase.default_rng_func,
         master_rng = nothing,
         kwargs...
-    )
+    ) where {RF}
     @assert !isempty(I)
 
     return if ensemblealg isa EnsembleGPUKernel

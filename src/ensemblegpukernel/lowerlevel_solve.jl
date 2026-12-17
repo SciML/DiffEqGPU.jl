@@ -78,6 +78,16 @@ function _init_time_matrix!(ts, t0)
 end
 _init_time_matrix!(ts::Array, t0) = fill!(ts, t0)
 
+# Split a runtime Bool into finite Val arguments before KA vararg dispatch.
+@inline function _launch_ode_kernel(kernel, args, save_everystep::Bool, ndrange)
+    if save_everystep
+        kernel(args..., Val(true); ndrange)
+    else
+        kernel(args..., Val(false); ndrange)
+    end
+    return nothing
+end
+
 function vectorized_solve(
         probs, prob::ODEProblem, alg;
         dt, saveat = nothing,
@@ -126,16 +136,19 @@ function vectorized_solve(
         us = allocate(backend, typeof(prob.u0), (length(saveat_converted), length(probs)))
     end
 
-    tstops = adapt(backend, tstops)
+    device_tstops = adapt(backend, tstops)
 
     if backend isa CPU
         @warn "Running the kernel on CPU"
     end
 
-    ode_solve_kernel(backend)(
-        probs, alg, us, ts, _pack_kernel_scalar(backend, dt), callback, tstops,
-        saveat_converted, Val(save_everystep);
-        ndrange = length(probs)
+    _launch_ode_kernel(
+        ode_solve_kernel(backend),
+        (
+            probs, alg, us, ts, _pack_kernel_scalar(backend, dt), callback, device_tstops,
+            saveat_converted,
+        ),
+        save_everystep, length(probs)
     )
 
     return ts, us
@@ -340,7 +353,7 @@ function vectorized_asolve(
 
     us = adapt(backend, us)
     ts = adapt(backend, ts)
-    tstops = adapt(backend, tstops)
+    device_tstops = adapt(backend, tstops)
 
     if saveat_converted !== nothing
         saveat_converted = adapt(backend, saveat_converted)
@@ -349,11 +362,14 @@ function vectorized_asolve(
         @warn "Running the kernel on CPU"
     end
 
-    ode_asolve_kernel(backend)(
-        probs, alg, us, ts, _pack_kernel_scalar(backend, dt), callback, tstops,
-        _pack_kernel_scalar(backend, abstol), _pack_kernel_scalar(backend, reltol),
-        saveat_converted, Val(save_everystep);
-        ndrange = length(probs)
+    _launch_ode_kernel(
+        ode_asolve_kernel(backend),
+        (
+            probs, alg, us, ts, _pack_kernel_scalar(backend, dt), callback, device_tstops,
+            _pack_kernel_scalar(backend, abstol), _pack_kernel_scalar(backend, reltol),
+            saveat_converted,
+        ),
+        save_everystep, length(probs)
     )
 
     return ts, us

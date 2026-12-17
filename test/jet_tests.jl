@@ -4,8 +4,42 @@ using DiffEqGPU
 using StaticArrays
 using SciMLBase
 using ForwardDiff
+using KernelAbstractions: CPU
+
+struct SaveModeLaunchRecorder
+    call::Base.RefValue{Tuple{Int, Bool, Int}}
+end
+
+function (kernel::SaveModeLaunchRecorder)(arg::Int, ::Val{B}; ndrange::Int) where {B}
+    kernel.call[] = (arg, B, ndrange)
+    return nothing
+end
 
 @testset "JET static analysis" begin
+    @testset "CPU kernel ensemble solve inference" begin
+        f(u, p, t) = -u
+        prob = ODEProblem{false}(f, SA[1.0f0], (0.0f0, 1.0f0))
+        ep = EnsembleProblem(prob)
+        # Constant solve settings let inference eliminate offload and batching paths,
+        # as in the entry point of a trimmed executable.
+        w(ep) = solve(
+            ep, GPUTsit5(), EnsembleGPUKernel(CPU(), 0.0);
+            trajectories = 10, adaptive = false, dt = 0.1f0
+        )
+        sol = @inferred w(ep)
+        @test length(sol.u) == 10
+    end
+
+    @testset "Runtime save mode launch" begin
+        call = Ref((0, false, 0))
+        kernel = SaveModeLaunchRecorder(call)
+        for save_everystep in (true, false)
+            @test_opt DiffEqGPU._launch_ode_kernel(kernel, (3,), save_everystep, 2)
+            @test DiffEqGPU._launch_ode_kernel(kernel, (3,), save_everystep, 2) === nothing
+            @test call[] == (3, save_everystep, 2)
+        end
+    end
+
     # Test that algorithm constructors are type-stable
     @testset "Algorithm constructors" begin
         # Explicit algorithms
