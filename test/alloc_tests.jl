@@ -4,9 +4,9 @@
 using Test
 using StaticArrays
 using DiffEqGPU
+using AllocCheck: check_allocs
+using SciMLBase: CallbackSet
 
-# Note: AllocCheck.@check_allocs is not compatible with GPU kernels and complex
-# dispatch, so we use @allocated instead for testing allocation counts.
 # @allocated must be evaluated inside a function: measured at top-level scope,
 # older Julia versions also count boxing the measured call's result.
 
@@ -21,7 +21,39 @@ function lorenz(u, p, t)
     return SVector{3}(du1, du2, du3)
 end
 
+falling_ball(u, p, t) = SVector(u[2], -10.0f0)
+ball_height(u, t, integrator) = u[1]
+bounce_ball!(integrator) = integrator.u = SVector(integrator.u[1], -integrator.u[2])
+
+# Construct the integrator inside the checked call so AllocCheck sees its allocation site.
+function vern_callback_step(alg, u0, dt, callbacks, ts, us, ::Val{adaptive}) where {adaptive}
+    integrator = if adaptive
+        DiffEqGPU.init(
+            alg, falling_ball, false, u0, 0.0f0, 1.0f0, dt, nothing, 1.0f-6, 1.0f-6,
+            DiffEqGPU.diffeqgpunorm, nothing, callbacks, nothing
+        )
+    else
+        DiffEqGPU.init(alg, falling_ball, false, u0, 0.0f0, dt, nothing, nothing, callbacks, false, nothing)
+    end
+    DiffEqGPU.step!(integrator, ts, us)
+    return integrator.u
+end
+
 @testset "Allocation Tests" begin
+    @testset "Vern callback step does not allocate" begin
+        bounce = DiffEqGPU.GPUContinuousCallback(ball_height, bounce_ball!)
+        callbacks = CallbackSet(bounce, bounce)
+        u0 = SVector(1.0f0, -4.0f0)
+        ts = Float32[]
+        us = typeof(u0)[]
+        @testset "$(nameof(typeof(alg))), adaptive = $adaptive" for alg in
+                (GPUVern7(), GPUVern9()), adaptive in (false, true)
+            args = (alg, u0, 0.5f0, callbacks, ts, us, Val(adaptive))
+            @test last(vern_callback_step(args...)) > 0
+            @test isempty(check_allocs(vern_callback_step, typeof(args)))
+        end
+    end
+
     @testset "User-defined function should not allocate with SVector" begin
         u = @SVector [1.0f0, 0.0f0, 0.0f0]
         p = @SVector [10.0f0, 28.0f0, 8.0f0 / 3.0f0]

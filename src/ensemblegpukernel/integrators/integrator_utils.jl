@@ -414,12 +414,13 @@ end
     return false, saved_in_cb
 end
 
-@inline function gpu_find_root(f, tup, values, rootfind)
+@inline function gpu_find_root(f, tup, rootfind)
     # Hand-written ITP (Interpolate, Truncate, Project) root finder.
     # GPU-compatible: no dynamic dispatch, no allocations, no SciMLBase wrappers.
     # Algorithm matches BracketingNonlinearSolve.ITP() defaults (scaled_k1=0.2, k2=2, n0=10).
     left, right = tup
-    fl, fr = values
+    fl = f(left)
+    fr = f(right)
 
     T = typeof(left)
     span0 = right - left
@@ -453,7 +454,9 @@ end
             left = xp
             fl = yp
         else
-            return xp, yp
+            left = xp
+            right = xp
+            break
         end
 
         ϵ_s /= 2
@@ -464,9 +467,9 @@ end
     end
 
     if rootfind == SciMLBase.LeftRootFind
-        return left, fl
+        return left
     else
-        return right, fr
+        return right
     end
 end
 
@@ -522,10 +525,8 @@ end
     else
         # The root function captures the mutable integrator and must inline into the kernel.
         @inline zero_func(abst) = DiffEqBase.get_condition(integrator, callback, abst)
-        # Reuse bracket values so the inlined root function has one interpolation call site.
-        callback_t, residual = gpu_find_root(
-            zero_func, (bottom_t, top_t), (bottom_condition, top_condition), callback.rootfind
-        )
+        callback_t = gpu_find_root(zero_func, (bottom_t, top_t), callback.rootfind)
+        residual = zero_func(callback_t)
     end
 
     return callback_t, bottom_sign, event_occurred, event_idx, residual
