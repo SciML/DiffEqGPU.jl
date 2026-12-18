@@ -87,6 +87,12 @@ end
 end
 
 @inline function _ode_interpolant(Θ, dt, y₀, integ::Union{GPUV7I, GPUAV7I})
+    return _vern7_interpolant(Θ, dt, y₀, integ)
+end
+
+# Callback interpolation can reuse the compiled interpolant. Keep the saved-time path
+# through _ode_interpolant inlined so Enzyme can differentiate it.
+@inline function _ode_interpolant_outlined(Θ, dt, y₀, integ::Union{GPUV7I, GPUAV7I})
     data = _vern_interpolation_data(integ)
     return @noinline _vern7_interpolant(Θ, dt, y₀, data)
 end
@@ -224,6 +230,10 @@ end
 end
 
 @inline function _ode_interpolant(Θ, dt, y₀, integ::Union{GPUV9I, GPUAV9I})
+    return _vern9_interpolant(Θ, dt, y₀, integ)
+end
+
+@inline function _ode_interpolant_outlined(Θ, dt, y₀, integ::Union{GPUV9I, GPUAV9I})
     data = _vern_interpolation_data(integ)
     return @noinline _vern9_interpolant(Θ, dt, y₀, data)
 end

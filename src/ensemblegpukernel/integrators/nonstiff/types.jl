@@ -150,7 +150,7 @@ const GPUV7I = GPUV7Integrator
 
 @inline function (integrator::GPUV7I)(t)
     Θ = (t - integrator.tprev) / integrator.dtstep
-    return _ode_interpolant(Θ, integrator.dtstep, integrator.uprev, integrator)
+    return _ode_interpolant_outlined(Θ, integrator.dtstep, integrator.uprev, integrator)
 end
 
 mutable struct GPUAV7Integrator{IIP, S, T, ST, P, F, N, TOL, Q, TS, CB, TabType, AlgType} <:
@@ -201,7 +201,7 @@ const GPUAV7I = GPUAV7Integrator
 
 @inline function (integrator::GPUAV7I)(t)
     Θ = (t - integrator.tprev) / integrator.dt
-    return _ode_interpolant(Θ, integrator.dt, integrator.uprev, integrator)
+    return _ode_interpolant_outlined(Θ, integrator.dt, integrator.uprev, integrator)
 end
 
 ## Vern9
@@ -248,7 +248,7 @@ const GPUV9I = GPUV9Integrator
 
 @inline function (integrator::GPUV9I)(t)
     Θ = (t - integrator.tprev) / integrator.dtstep
-    return _ode_interpolant(Θ, integrator.dtstep, integrator.uprev, integrator)
+    return _ode_interpolant_outlined(Θ, integrator.dtstep, integrator.uprev, integrator)
 end
 
 mutable struct GPUAV9Integrator{IIP, S, T, ST, P, F, N, TOL, Q, TS, CB, TabType, AlgType} <:
@@ -299,7 +299,7 @@ const GPUAV9I = GPUAV9Integrator
 
 @inline function (integrator::GPUAV9I)(t)
     Θ = (t - integrator.tprev) / integrator.dt
-    return _ode_interpolant(Θ, integrator.dt, integrator.uprev, integrator)
+    return _ode_interpolant_outlined(Θ, integrator.dt, integrator.uprev, integrator)
 end
 
 #######################################################################################
