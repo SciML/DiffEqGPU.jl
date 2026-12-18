@@ -23,6 +23,7 @@ end
 
 falling_ball(u, p, t) = SVector(u[2], -10.0f0)
 ball_height(u, t, integrator) = u[1]
+ball_below_floor(u, t, integrator) = u[1] + 1.0f0
 bounce_ball!(integrator) = integrator.u = SVector(integrator.u[1], -integrator.u[2])
 
 # Construct the integrator inside the checked call so AllocCheck sees its allocation site.
@@ -41,8 +42,10 @@ end
 
 @testset "Allocation Tests" begin
     @testset "Vern callback step does not allocate" begin
-        bounce = DiffEqGPU.GPUContinuousCallback(ball_height, bounce_ball!)
-        callbacks = CallbackSet(bounce, bounce)
+        callbacks = CallbackSet(
+            DiffEqGPU.GPUContinuousCallback(ball_height, bounce_ball!),
+            DiffEqGPU.GPUContinuousCallback(ball_below_floor, bounce_ball!)
+        )
         u0 = SVector(1.0f0, -4.0f0)
         ts = Float32[]
         us = typeof(u0)[]

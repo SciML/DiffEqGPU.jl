@@ -414,63 +414,74 @@ end
     return false, saved_in_cb
 end
 
-@inline function gpu_find_root(f, tup, rootfind)
+@inline function gpu_find_root(f, tup, rootfind, condition_zero)
     # Hand-written ITP (Interpolate, Truncate, Project) root finder.
     # GPU-compatible: no dynamic dispatch, no allocations, no SciMLBase wrappers.
     # Algorithm matches BracketingNonlinearSolve.ITP() defaults (scaled_k1=0.2, k2=2, n0=10).
     left, right = tup
-    fl = f(left)
-    fr = f(right)
+    fl = fr = condition_zero
 
     T = typeof(left)
     span0 = right - left
     k1 = T(0.2) / span0              # scaled_k1 * span0^(1-k2), k2=2
     ϵ_s = span0 * T(512)             # span0/2 * 2^n0, n0=10
-    T0 = zero(fl)
+    iteration = -1
+    converged = false
 
-    for _ in 1:100
-        span = right - left
-        mid = (left + right) / 2
-        r = ϵ_s - span / 2
-
-        # Interpolate: regula falsi
-        x_f = left + span * fl / (fl - fr)
-
-        # Truncate: limit step toward bisection midpoint
-        δ = max(k1 * span * span, eps(x_f))
-        diff = mid - x_f
-        xt = ifelse(δ ≤ abs(diff), x_f + copysign(δ, diff), mid)
-
-        # Project: keep within trust region around midpoint
-        xp = ifelse(abs(xt - mid) ≤ r, xt, mid - copysign(r, diff))
-
-        # Evaluate and update bracket
-        yp = f(xp)
-        yps = yp * sign(fr)
-        if yps > T0
-            right = xp
-            fr = yp
-        elseif yps < T0
-            left = xp
-            fl = yp
+    # Evaluate the two endpoints, the ITP trials, and the final residual at one call site.
+    # Inlining separate calls duplicates the large Vern dense interpolants in the kernel.
+    while true
+        final = converged || iteration > 100
+        xp = if iteration == -1
+            left
+        elseif iteration == 0
+            right
+        elseif final
+            rootfind == SciMLBase.LeftRootFind ? left : right
         else
-            left = xp
-            right = xp
-            break
+            span = right - left
+            mid = (left + right) / 2
+            r = ϵ_s - span / 2
+
+            # Interpolate with regula falsi and truncate toward the midpoint.
+            x_f = left + span * fl / (fl - fr)
+            δ = max(k1 * span * span, eps(x_f))
+            diff = mid - x_f
+            xt = ifelse(δ ≤ abs(diff), x_f + copysign(δ, diff), mid)
+
+            # Project into the trust region around the midpoint.
+            ifelse(abs(xt - mid) ≤ r, xt, mid - copysign(r, diff))
         end
 
-        ϵ_s /= 2
+        yp = f(xp)
+        if final
+            return xp, yp
+        elseif iteration == -1
+            fl = yp
+        elseif iteration == 0
+            fr = yp
+        else
+            yps = yp * sign(fr)
+            if yps > condition_zero
+                right = xp
+                fr = yp
+            elseif yps < condition_zero
+                left = xp
+                fl = yp
+            else
+                left = xp
+                right = xp
+                converged = true
+            end
 
-        if nextfloat(left) ≥ right
-            break
+            if !converged
+                ϵ_s /= 2
+                converged = nextfloat(left) ≥ right
+            end
         end
+        iteration += 1
     end
-
-    if rootfind == SciMLBase.LeftRootFind
-        return left
-    else
-        return right
-    end
+    return
 end
 
 @inline function DiffEqBase.find_callback_time(
@@ -505,7 +516,7 @@ end
 
     # Check if an event occurred
     top_t = integrator.t
-    top_condition = DiffEqBase.get_condition(integrator, callback, top_t)
+    top_condition = callback.condition(integrator.u, top_t, integrator)
     top_sign = sign(top_condition)
 
     event_occurred = (
@@ -525,8 +536,9 @@ end
     else
         # The root function captures the mutable integrator and must inline into the kernel.
         @inline zero_func(abst) = DiffEqBase.get_condition(integrator, callback, abst)
-        callback_t = gpu_find_root(zero_func, (bottom_t, top_t), callback.rootfind)
-        residual = zero_func(callback_t)
+        callback_t, residual = gpu_find_root(
+            zero_func, (bottom_t, top_t), callback.rootfind, zero(bottom_condition)
+        )
     end
 
     return callback_t, bottom_sign, event_occurred, event_idx, residual
