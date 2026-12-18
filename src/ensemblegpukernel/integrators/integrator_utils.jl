@@ -378,13 +378,14 @@ end
     if !(continuous_callbacks isa Tuple{})
         event_occurred = false
 
+        # Inline the generated tuple method so the mutable integrator can stay off the device heap.
         time, upcrossing,
             event_occurred,
             event_idx,
             idx,
-            counter = DiffEqBase.find_first_continuous_callback(
+            counter = @inline DiffEqBase.find_first_continuous_callback(
             integrator,
-            continuous_callbacks...
+            continuous_callbacks
         )
 
         if event_occurred
@@ -413,13 +414,12 @@ end
     return false, saved_in_cb
 end
 
-@inline function gpu_find_root(f, tup, rootfind)
+@inline function gpu_find_root(f, tup, values, rootfind)
     # Hand-written ITP (Interpolate, Truncate, Project) root finder.
     # GPU-compatible: no dynamic dispatch, no allocations, no SciMLBase wrappers.
     # Algorithm matches BracketingNonlinearSolve.ITP() defaults (scaled_k1=0.2, k2=2, n0=10).
     left, right = tup
-    fl = f(left)
-    fr = f(right)
+    fl, fr = values
 
     T = typeof(left)
     span0 = right - left
@@ -453,9 +453,7 @@ end
             left = xp
             fl = yp
         else
-            left = xp
-            right = xp
-            break
+            return xp, yp
         end
 
         ϵ_s /= 2
@@ -466,9 +464,9 @@ end
     end
 
     if rootfind == SciMLBase.LeftRootFind
-        return left
+        return left, fl
     else
-        return right
+        return right, fr
     end
 end
 
@@ -522,9 +520,12 @@ end
         callback_t = top_t
         residual = zero(bottom_condition)
     else
-        zero_func(abst, p = nothing) = DiffEqBase.get_condition(integrator, callback, abst)
-        callback_t = gpu_find_root(zero_func, (bottom_t, top_t), callback.rootfind)
-        residual = zero_func(callback_t)
+        # The root function captures the mutable integrator and must inline into the kernel.
+        @inline zero_func(abst) = DiffEqBase.get_condition(integrator, callback, abst)
+        # Reuse bracket values so the inlined root function has one interpolation call site.
+        callback_t, residual = gpu_find_root(
+            zero_func, (bottom_t, top_t), (bottom_condition, top_condition), callback.rootfind
+        )
     end
 
     return callback_t, bottom_sign, event_occurred, event_idx, residual
