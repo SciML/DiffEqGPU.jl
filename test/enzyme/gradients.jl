@@ -129,3 +129,55 @@ end
     Enzyme.autodiff(Reverse, initial_state_loss, Active, Duplicated(u0, du0), Const(backend))
     @test du0 ≈ fill(exp(0.2), length(u0)) rtol = 1.0e-7
 end
+
+saved_oscillator_rhs(u, p, t) = SVector(u[2], -p[1] * u[1])
+
+function vern_saveat_loss(u0, p, saveat, alg)
+    prob = ODEProblem{false}(
+        saved_oscillator_rhs, SVector(u0[1], u0[2]), (0.0f0, 1.0f0), SVector(p[1])
+    )
+    sol = solve(
+        EnsembleProblem(prob; safetycopy = false), alg, EnsembleGPUKernel(CPU(), 0.0);
+        trajectories = 2, adaptive = true, dt = 0.1f0,
+        abstol = 1.0f-6, reltol = 1.0f-6, saveat
+    )
+    return sum(abs2, sol.u[1].u[2]) + sum(abs2, sol.u[2].u[3])
+end
+
+function exact_vern_saveat_loss(inputs)
+    x0, v0, stiffness, _, t1, t2, _ = inputs
+    ω = sqrt(stiffness)
+    return sum((t1, t2)) do t
+        s, c = sincos(ω * t)
+        x = x0 * c + v0 * s / ω
+        v = v0 * c - ω * x0 * s
+        abs2(x) + abs2(v)
+    end
+end
+
+@testset "Adaptive Vern reverse-mode saveat ($(nameof(typeof(alg))))" for alg in
+    (GPUVern7(), GPUVern9())
+    u0 = Float32[1.0, 0.2]
+    p = Float32[1.5]
+    saveat = Float32[0.0, 0.3, 0.7, 1.0]
+    du0 = zero(u0)
+    dp = zero(p)
+    dsaveat = zero(saveat)
+
+    _, primal = Enzyme.autodiff(
+        ReverseWithPrimal, vern_saveat_loss, Active,
+        Duplicated(u0, du0), Duplicated(p, dp), Duplicated(saveat, dsaveat), Const(alg)
+    )
+
+    inputs = SVector{7, Float64}(u0..., p..., saveat...)
+    h = 1.0e-5
+    expected = map(eachindex(inputs)) do i
+        plus = Base.setindex(inputs, inputs[i] + h, i)
+        minus = Base.setindex(inputs, inputs[i] - h, i)
+        (exact_vern_saveat_loss(plus) - exact_vern_saveat_loss(minus)) / (2h)
+    end
+    @test primal ≈ exact_vern_saveat_loss(inputs) rtol = 2.0e-5
+    @test du0 ≈ expected[1:2] rtol = 1.0e-3 atol = 2.0e-4
+    @test dp[1] ≈ expected[3] rtol = 1.0e-3 atol = 2.0e-4
+    @test dsaveat ≈ expected[4:7] rtol = 1.0e-3 atol = 2.0e-4
+end
