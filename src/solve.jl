@@ -266,8 +266,12 @@ end
         @error "No solution found" tspan = prob.tspan[1] times
         error("Batch solve failed")
     end
+    # Materialize saved slices during AD: Enzyme can misclassify offsets in
+    # nested SubArray metadata when the ensemble solve is fully inferred.
+    saved_times = within_autodiff() ? ts[1:sol_idx, i] : @view(times[1:sol_idx])
+    saved_states = within_autodiff() ? us[1:sol_idx, i] : @view(states[1:sol_idx])
     return SciMLBase.build_solution(
-        prob, alg, @view(times[1:sol_idx]), @view(states[1:sol_idx]);
+        prob, alg, saved_times, saved_states;
         k = nothing, stats = nothing, calculate_error = false,
         retcode = sol_idx != length(times) ? ReturnCode.Terminated : ReturnCode.Success
     )
