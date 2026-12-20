@@ -44,6 +44,21 @@ end
     return tf
 end
 
+# A step that ends at a tstop marks it as reached. When a callback then moves `t` back to
+# before that tstop, make it pending again and keep the next adaptive step from passing it.
+@inline function _restore_tstop_after_t!(integ)
+    tstops = integ.tstops
+    (tstops === nothing || integ.tstops_idx == 1) && return nothing
+    stop = @inbounds tstops[integ.tstops_idx - 1]
+    if integ.t < stop
+        integ.tstops_idx -= 1
+        if hasfield(typeof(integ), :dtnew)
+            integ.dtnew = min(integ.dtnew, stop - integ.t)
+        end
+    end
+    return nothing
+end
+
 @inline function savevalues!(
         integrator::SciMLBase.AbstractODEIntegrator{
             AlgType,
@@ -62,25 +77,43 @@ end
     if saveat === nothing && save_everystep
         saved = true
         savedexactly = true
-        @inbounds us[integrator.step_idx] = integrator.u
-        @inbounds ts[integrator.step_idx] = integrator.t
+        # The rows are allocated from `dt` and `tstops`. Events and a last step past the end of
+        # the time span can take more steps than that.
+        if integrator.step_idx <= length(us)
+            @inbounds us[integrator.step_idx] = integrator.u
+            @inbounds ts[integrator.step_idx] = integrator.t
+        end
         integrator.step_idx += 1
     elseif saveat !== nothing
         saved = true
         savedexactly = true
-        while integrator.cur_t <= length(saveat) && saveat[integrator.cur_t] <= integrator.t
-            savet = saveat[integrator.cur_t]
-            Θ = (savet - integrator.tprev) / integrator.dt
-            @inbounds us[integrator.cur_t] = _ode_interpolant(
-                Θ, integrator.dt,
-                integrator.uprev, integrator
-            )
-            @inbounds ts[integrator.cur_t] = savet
-            integrator.cur_t += 1
-        end
+        _save_saveat_through!(integrator, ts, us, integrator.t)
     end
 
     return saved, savedexactly
+end
+
+# Size of the latest step, from `tprev` to its end before any callback moved `t`. The
+# adaptive integrators keep it in `dt`; the fixed-step ones keep the requested step size
+# there, which a step that ends at a tstop does not cover in full.
+@inline _step_dt(integrator) = hasfield(typeof(integrator), :dtstep) ?
+    integrator.dtstep : integrator.dt
+
+# Interpolate and store the pending `saveat` points up to and including `t`.
+@inline function _save_saveat_through!(integrator, ts, us, t)
+    saveat = integrator.saveat
+    dt = _step_dt(integrator)
+    while integrator.cur_t <= length(saveat) && saveat[integrator.cur_t] <= t
+        savet = saveat[integrator.cur_t]
+        Θ = (savet - integrator.tprev) / dt
+        @inbounds us[integrator.cur_t] = _ode_interpolant(
+            Θ, dt,
+            integrator.uprev, integrator
+        )
+        @inbounds ts[integrator.cur_t] = savet
+        integrator.cur_t += 1
+    end
+    return nothing
 end
 
 @inline function DiffEqBase.terminate!(
@@ -198,10 +231,11 @@ end
         },
         t
     ) where {AlgType <: GPUODEAlgorithm, IIP, S, T}
-    θ = (t - integrator.tprev) / integrator.dt
+    dt = _step_dt(integrator)
+    θ = (t - integrator.tprev) / dt
     b1θ, b2θ, b3θ, b4θ, b5θ, b6θ, b7θ = SimpleDiffEq.bθs(integrator.rs, θ)
     return integrator.uprev +
-        integrator.dt *
+        dt *
         (
         b1θ * integrator.k1 + b2θ * integrator.k2 + b3θ * integrator.k3 +
             b4θ * integrator.k4 + b5θ * integrator.k5 + b6θ * integrator.k6 +
@@ -269,7 +303,19 @@ end
         cb_time, prev_sign, event_idx, ts,
         us
     ) where {AlgType <: GPUODEAlgorithm, IIP, S, T}
-    DiffEqBase.change_t_via_interpolation!(integrator, cb_time)
+    state_t, state = _event_state(integrator, callback, cb_time, prev_sign)
+    # An event at `tprev` itself would leave `t` where the previous step ended and run the
+    # discrete callbacks there a second time, so `t` moves on by one floating-point number.
+    # The state stays the one before the root: past it, another callback with the same
+    # condition would see the sign change again.
+    event_t = max(state_t, nextfloat(integrator.tprev))
+    # The Rodas and Hermite interpolants read the end-of-step state from `integrator.u`,
+    # which moving to the event overwrites, so `saveat` points are interpolated first.
+    integrator.saveat === nothing || _save_saveat_through!(integrator, ts, us, event_t)
+    DiffEqBase.change_t_via_interpolation!(integrator, state_t)
+    integrator.u = state
+    integrator.t = event_t
+    _restore_tstop_after_t!(integrator)
 
     # The new absolute-time callback handling can leave dtnew ≈ 0 when
     # the step controller clamped it at tf before the callback moved t back.
@@ -305,6 +351,16 @@ end
     return true, saved_in_cb
 end
 
+# Apply the callback at position `idx`. Recursion over the tuple keeps the call static when the
+# callbacks have different types.
+@inline function _apply_callback_at!(integrator, idx, callbacks::Tuple{Any}, args...)
+    return apply_callback!(integrator, callbacks[1], args...)
+end
+@inline function _apply_callback_at!(integrator, idx, callbacks::Tuple, args...)
+    return idx == 1 ? apply_callback!(integrator, callbacks[1], args...) :
+        _apply_callback_at!(integrator, idx - 1, Base.tail(callbacks), args...)
+end
+
 @inline function handle_callbacks!(
         integrator::SciMLBase.AbstractODEIntegrator{
             AlgType,
@@ -322,22 +378,22 @@ end
     if !(continuous_callbacks isa Tuple{})
         event_occurred = false
 
+        # Inline the generated tuple method so the mutable integrator can stay off the device heap.
         time, upcrossing,
             event_occurred,
             event_idx,
             idx,
-            counter = DiffEqBase.find_first_continuous_callback(
+            counter = @inline DiffEqBase.find_first_continuous_callback(
             integrator,
-            continuous_callbacks...
+            continuous_callbacks
         )
 
         if event_occurred
             integrator.event_last_time = idx
             integrator.vector_event_last_time = event_idx
             continuous_modified,
-                saved_in_cb = apply_callback!(
-                integrator,
-                continuous_callbacks[1],
+                saved_in_cb = _apply_callback_at!(
+                integrator, idx, continuous_callbacks,
                 time, upcrossing,
                 event_idx, ts, us
             )
@@ -441,7 +497,7 @@ end
         # If there was a previous event, nudge tprev on the right
         # side of the root (if necessary) to avoid repeat detection
         if abs(bottom_condition - integrator.last_event_error) <= callback.abstol
-            bottom_t = integrator.tprev + integrator.dt * callback.repeat_nudge
+            bottom_t = integrator.tprev + _step_dt(integrator) * callback.repeat_nudge
             bottom_condition = DiffEqBase.get_condition(integrator, callback, bottom_t)
         end
     end
@@ -467,7 +523,8 @@ end
         callback_t = top_t
         residual = zero(bottom_condition)
     else
-        zero_func(abst, p = nothing) = DiffEqBase.get_condition(integrator, callback, abst)
+        # The root function captures the mutable integrator and must inline into the kernel.
+        @inline zero_func(abst) = DiffEqBase.get_condition(integrator, callback, abst)
         callback_t = gpu_find_root(zero_func, (bottom_t, top_t), callback.rootfind)
         residual = zero_func(callback_t)
     end
@@ -491,6 +548,32 @@ end
     return nothing
 end
 
+@inline function _state_at(integrator, t)
+    return if t == integrator.t
+        integrator.u
+    elseif t == integrator.tprev
+        integrator.uprev
+    else
+        integrator(t)
+    end
+end
+
+# The time and state to apply an event at. `LeftRootFind` promises a state before the root, but
+# the interpolant evaluated here can round differently than inside root finding, depending on
+# where the compiler fuses multiply-adds. While the state is past the root, move back towards
+# `tprev` in steps that double from one floating-point number.
+@inline function _event_state(integrator, callback, t, prev_sign)
+    u = _state_at(integrator, t)
+    callback.rootfind == SciMLBase.LeftRootFind || return t, u
+    shift = eps(t)
+    while t > integrator.tprev && prev_sign * callback.condition(u, t, integrator) < 0
+        t = max(t - shift, integrator.tprev)
+        u = _state_at(integrator, t)
+        shift += shift
+    end
+    return t, u
+end
+
 @inline function DiffEqBase.get_condition(
         integrator::SciMLBase.AbstractODEIntegrator{
             AlgType,
@@ -502,12 +585,5 @@ end
     ) where {
         AlgType <: GPUODEAlgorithm, IIP, S, T,
     }
-    if abst == integrator.t
-        tmp = integrator.u
-    elseif abst == integrator.tprev
-        tmp = integrator.uprev
-    else
-        tmp = integrator(abst)
-    end
-    return callback.condition(tmp, abst, integrator)
+    return callback.condition(_state_at(integrator, abst), abst, integrator)
 end

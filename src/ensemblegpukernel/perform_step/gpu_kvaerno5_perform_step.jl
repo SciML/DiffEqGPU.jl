@@ -25,18 +25,15 @@
         ##Advance the integrator
         integ.t += dt
     end
+    integ.dtstep = dt
 
-    if integ.u_modified
-        k1 = f(uprev, p, t)
-        integ.u_modified = false
-    else
-        @inbounds k1 = integ.k1
-    end
+    k1 = f(uprev, p, t)
+    integ.u_modified = false
 
     ## Build nlsolver
 
     nlsolver = build_nlsolver(
-        integ.alg, integ.u, integ.p, integ.t, integ.dt, integ.f,
+        integ.alg, integ.u, integ.p, t, dt, integ.f,
         integ.tab.γ,
         integ.tab.c3
     )
@@ -50,7 +47,7 @@
     ##### Step 2
     @set! nlsolver.z = z₁
     @set! nlsolver.tmp = uprev + γ * z₁
-    @set! nlsolver.c = γ
+    @set! nlsolver.c = 2γ
 
     nlsolver = nlsolve(nlsolver, integ)
 
@@ -110,7 +107,7 @@
     k2 = z₇ ./ dt
 
     @inbounds begin # Necessary for interpolation
-        integ.k1 = f(integ.u, p, t)
+        integ.k1 = k1
         integ.k2 = k2
     end
 
@@ -174,7 +171,7 @@ end
         ##### Step 2
         @set! nlsolver.z = z₁
         @set! nlsolver.tmp = uprev + γ * z₁
-        @set! nlsolver.c = γ
+        @set! nlsolver.c = 2γ
 
         nlsolver = nlsolve(nlsolver, integ)
         z₂ = nlsolver.z
