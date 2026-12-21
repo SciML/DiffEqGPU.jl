@@ -210,6 +210,9 @@ end
 # Mutable ODEProblem wrappers are never `isbits`, but their fields often are. Reconstructing
 # the wrapper shares those fields and still isolates `prob_func` field reassignment.
 function _shallow_reconstruct_problem(prob::ODEProblem{uType, tType, iip}) where {uType, tType, iip}
+    if isempty(prob.kwargs)
+        return ODEProblem{iip}(prob.f, prob.u0, prob.tspan, prob.p, prob.problem_type)
+    end
     return ODEProblem{iip}(prob.f, prob.u0, prob.tspan, prob.p, prob.problem_type; prob.kwargs...)
 end
 _shallow_reconstruct_problem(prob) = deepcopy(prob)
@@ -245,12 +248,13 @@ function _prepare_kernel_problems(ensembleprob, backend, I, sim_seeds, rng_func:
     first_prob = _make_kernel_problem(ensembleprob, first(I), sim_seeds, rng_func, master_rng)
     first_adapted = _adapt_kernel_problem(backend, first_prob)
     first_ref = _wrap_kernel_host(first_prob)
-    probs = Vector{typeof(first_ref)}(undef, length(I))
-    adapted_probs = Vector{typeof(first_adapted)}(undef, length(I))
-    probs[1] = first_ref
-    adapted_probs[1] = first_adapted
+    n = length(I)
+    probs = Vector{typeof(first_ref)}(undef, n)
+    adapted_probs = Vector{typeof(first_adapted)}(undef, n)
+    @inbounds probs[1] = first_ref
+    @inbounds adapted_probs[1] = first_adapted
     # Adapt during construction: a separate broadcast over isbits problems loses Enzyme gradients.
-    for j in 2:length(I)
+    @inbounds for j in 2:n
         prob = _make_kernel_problem(ensembleprob, I[j], sim_seeds, rng_func, master_rng)
         probs[j] = _wrap_kernel_host(prob)
         adapted_probs[j] = _adapt_kernel_problem(backend, prob)
@@ -259,18 +263,54 @@ function _prepare_kernel_problems(ensembleprob, backend, I, sim_seeds, rng_func:
 end
 
 @inline function _kernel_solution(prob, alg, ts, us, i)
-    times = @view ts[:, i]
-    states = @view us[:, i]
-    sol_idx = findlast(x -> x != prob.tspan[1], times)
-    if sol_idx === nothing
-        @error "No solution found" tspan = prob.tspan[1] times
+    t0 = prob.tspan[1]
+    n = size(ts, 1)
+    sol_idx = 0
+    @inbounds for k in n:-1:1
+        if ts[k, i] != t0
+            sol_idx = k
+            break
+        end
+    end
+    if sol_idx == 0
+        @error "No solution found" tspan = t0 times = @view(ts[:, i])
         error("Batch solve failed")
     end
     return SciMLBase.build_solution(
-        prob, alg, @view(times[1:sol_idx]), @view(states[1:sol_idx]);
+        prob, alg, @view(ts[1:sol_idx, i]), @view(us[1:sol_idx, i]);
         k = nothing, stats = nothing, calculate_error = false,
-        retcode = sol_idx != length(times) ? ReturnCode.Terminated : ReturnCode.Success
+        retcode = sol_idx != n ? ReturnCode.Terminated : ReturnCode.Success
     )
+end
+
+function _build_kernel_solutions(
+        ensembleprob, kernel_probs, alg, solts, kernel_solus, I, sim_seeds, rng_func::F, master_rng
+    ) where {F}
+    n = length(kernel_probs)
+    if !within_autodiff() && ensembleprob.output_func === SciMLBase.DEFAULT_OUTPUT_FUNC
+        first_sol = _kernel_solution(
+            _unwrap_kernel_host(kernel_probs[1]), alg, solts, kernel_solus, 1
+        )
+        sols = Vector{typeof(first_sol)}(undef, n)
+        @inbounds sols[1] = first_sol
+        @inbounds for i in 2:n
+            sols[i] = _kernel_solution(
+                _unwrap_kernel_host(kernel_probs[i]), alg, solts, kernel_solus, i
+            )
+        end
+        return sols
+    end
+    return [
+        begin
+            ensembleprob.output_func(
+                _kernel_solution(
+                    _unwrap_kernel_host(kernel_probs[i]), alg, solts, kernel_solus, i
+                ),
+                _make_ensemble_context(I[i], sim_seeds, rng_func, master_rng)
+            )[1]
+        end
+            for i in eachindex(kernel_probs)
+    ]
 end
 
 function batch_solve(
@@ -329,17 +369,9 @@ function batch_solve(
             ensembleprob, kernel_probs, adapted_kernel_probs, alg, ensemblealg, I,
             adaptive; saveat, kwargs...
         )
-        [
-            begin
-                ensembleprob.output_func(
-                    _kernel_solution(
-                        _unwrap_kernel_host(kernel_probs[i]), alg, solts, kernel_solus, i
-                    ),
-                    _make_ensemble_context(I[i], sim_seeds, rng_func, master_rng)
-                )[1]
-            end
-                for i in eachindex(kernel_probs)
-        ]
+        _build_kernel_solutions(
+            ensembleprob, kernel_probs, alg, solts, kernel_solus, I, sim_seeds, rng_func, master_rng
+        )
     else
         if ensembleprob.safetycopy
             probs = map(I) do i
