@@ -25,6 +25,22 @@ end
 @inline _qold_factor(alg, qold, beta2) = _controller_pow(qold, beta2)
 @inline _qold_factor(::GPUTsit5IController, qold, beta2) = one(qold)
 
+# Step-size controller power for the hot loop: clamps positive finite IEEE floats to the
+# normal Float32 range before calling `fastpower`, avoiding compiling a libdevice `pow`
+# fallback into the GPU kernel. Values outside `[floatmin(Float32), floatmax(Float32)]`
+# produce step-size ratios well outside `[inv(qmax), inv(qmin)]`, so the subsequent clamp
+# yields identical step sizes while preserving `0`, `Inf`, and `NaN` behavior.
+@inline function _step_controller_pow(x::T, y::T) where {T <: Base.IEEEFloat}
+    if isfinite(x) && x > zero(T)
+        return fastpower(clamp(x, T(floatmin(Float32)), T(floatmax(Float32))), y)
+    end
+    return ifelse(iszero(x), zero(T), x)
+end
+@inline _step_controller_pow(x, y) = _controller_pow(x, y)
+
+@inline _step_qold_factor(alg, qold, beta2) = _step_controller_pow(qold, beta2)
+@inline _step_qold_factor(::GPUTsit5IController, qold, beta2) = one(qold)
+
 # Whether a pending tstop before `tf` falls inside the step just accepted from `integ.t`.
 @inline function _tstop_in_step(integ, tf, ::Type{T}) where {T}
     tstops = integ.tstops
