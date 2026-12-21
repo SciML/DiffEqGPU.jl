@@ -120,7 +120,8 @@ end
     @test integ.retcode == SciMLBase.ReturnCode.DtLessThanMin
 end
 
-@testset "vectorized_solve/asolve save_start=false ($T)" for T in (Float32, Float64)
+@testset "vectorized_solve/asolve save_start=false ($T)" for T in
+    (GROUP in ("CPU", "CUDA", "AMDGPU") ? (Float32, Float64) : (Float32,))
     rhs(u, p, t) = SVector(p[1] * (u[2] - u[1]), u[1] * (p[2] - u[3]) - u[2], u[1] * u[2] - p[3] * u[3])
     prob = ODEProblem{false}(rhs, SVector(T(1), T(0), T(0)), (zero(T), one(T)), SVector(T(10), T(28), T(8 / 3)))
     probs = adapt(backend, [DiffEqGPU.make_prob_compatible(prob) for _ in 1:4])
