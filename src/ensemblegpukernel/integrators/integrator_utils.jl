@@ -30,7 +30,7 @@ end
 # fallback into the GPU kernel. Values outside `[floatmin(Float32), floatmax(Float32)]`
 # produce step-size ratios well outside `[inv(qmax), inv(qmin)]`, so the subsequent clamp
 # yields identical step sizes while preserving `0`, `Inf`, and `NaN` behavior.
-@inline function _step_controller_pow(x::T, y::T) where {T <: Base.IEEEFloat}
+@inline function _step_controller_pow(x::T, y::T) where {T <: Union{Float16, Float32, Float64}}
     if isfinite(x) && x > zero(T)
         return fastpower(clamp(x, T(floatmin(Float32)), T(floatmax(Float32))), y)
     end
