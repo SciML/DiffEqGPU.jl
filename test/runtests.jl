@@ -169,6 +169,9 @@ if GROUP == "CPU"
 end
 
 if GROUP in ("CPU", "CUDA")
+    @time @safetestset "SoA vectorized_solve and vectorized_asolve" begin
+        include("gpu_kernel_de/soa_vectorized_api.jl")
+    end
     @time @safetestset "saveat in a step shortened by a tstop" begin
         include("gpu_kernel_de/saveat_tstops.jl")
     end
