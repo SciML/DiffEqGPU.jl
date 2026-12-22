@@ -3,19 +3,21 @@ using JET
 using Test
 
 # ExplicitImports only sees an extension once its trigger package is loaded, so every
-# backend is loaded here to bring the six `ext/` modules into the checked module set.
+# backend is loaded here to bring the seven `ext/` modules into the checked module set.
 # None of them needs a device to load: they only add `maxthreads`/`maybe_prefer_blocks`
 # (and `lufact!`/`EnsembleGPUArray`) methods, so precompiling and importing them works on
 # a plain CPU runner. Metal logs "only supported on Apple Silicon" at init off macOS but
 # still loads, so it is not a device check.
-using AMDGPU, CUDA, JLArrays, Metal, OpenCL, oneAPI
+using AMDGPU, CUDA, CUDACore, JLArrays, Metal, OpenCL, oneAPI
 
 # ExplicitImports silently skips an extension that fails to load, so assert the
 # extension modules actually exist rather than trusting a green run_qa.
 @testset "Extensions loaded" begin
-    for ext in (:AMDGPUExt, :CUDAExt, :JLArraysExt, :MetalExt, :OpenCLExt, :oneAPIExt)
+    for ext in (:AMDGPUExt, :CUDAExt, :CUDACoreExt, :JLArraysExt, :MetalExt, :OpenCLExt, :oneAPIExt)
         @test Base.get_extension(DiffEqGPU, ext) !== nothing
     end
+    @test DiffEqGPU.maxthreads(CUDACore.CUDABackend()) == 256
+    @test DiffEqGPU.maybe_prefer_blocks(CUDACore.CUDABackend()) == CUDACore.CUDABackend(; prefer_blocks = true)
 end
 
 const REEXPORTED_API = (
