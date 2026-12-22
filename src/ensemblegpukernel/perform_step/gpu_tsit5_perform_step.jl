@@ -100,7 +100,10 @@ end
     EEst = convert(T, Inf)
 
     while EEst > T(1.0)
-        dt < T(1.0e-14) && error("dt<dtmin")
+        if dt < T(1.0e-14)
+            integ.retcode = DiffEqBase.ReturnCode.DtLessThanMin
+            return false
+        end
 
         tmp = uprev + dt * a21 * k1
         k2 = f(tmp, p, t + c1 * dt)
@@ -122,16 +125,16 @@ end
         tmp = tmp ./ (abstol .+ max.(abs.(uprev), abs.(u)) * reltol)
         EEst = DiffEqBase.ODE_DEFAULT_NORM(tmp, t)
 
-        q11 = _controller_pow(EEst, beta1)
-        if iszero(EEst)
-            q = integ.alg isa GPUTsit5IController ? zero(T) : inv(qmax)
-        else
-            q = q11 / _qold_factor(integ.alg, qold, beta2)
-        end
+        q11 = _step_controller_pow(EEst, beta1)
 
         if EEst > 1
             dt = dt / min(inv(qmin), q11 / gamma)
         else # EEst <= 1
+            if iszero(EEst)
+                q = integ.alg isa GPUTsit5IController ? zero(T) : inv(qmax)
+            else
+                q = q11 / _step_qold_factor(integ.alg, qold, beta2)
+            end
             q = max(inv(qmax), min(inv(qmin), q / gamma))
             qold = max(EEst, qoldinit)
             dtnew = dt / q #dtnew

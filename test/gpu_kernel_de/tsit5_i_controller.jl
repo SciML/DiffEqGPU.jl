@@ -94,3 +94,61 @@ end
         @test DiffEqGPU._controller_pow(x, y) === x^y
     end
 end
+
+@testset "Step controller power ($T)" for T in (Float32, Float64)
+    for y in (T(0.08), T(0.14), T(0.2)),
+            x in (T(1.0e-30), T(1.0e-4), T(0.3), one(T), T(7), T(1.0e30), floatmax(Float32))
+        @test DiffEqGPU._step_controller_pow(x, y) === DiffEqGPU._controller_pow(x, y)
+    end
+    @test DiffEqGPU._step_controller_pow(zero(T), T(0.14)) === zero(T)
+    @test DiffEqGPU._step_controller_pow(T(Inf), T(0.14)) === T(Inf)
+    @test isnan(DiffEqGPU._step_controller_pow(T(NaN), T(0.14)))
+    if T === Float64
+        # Sub-Float32-min and super-Float32-max positive values clamp safely without calling `pow`
+        @test DiffEqGPU._step_controller_pow(1.0e-300, 0.14) < 1.0e-4
+        @test DiffEqGPU._step_controller_pow(1.0e300, 0.14) > 1.0e3
+    end
+end
+
+@testset "DtLessThanMin retcode ($T)" for T in (Float32, Float64)
+    integ = DiffEqGPU.init(
+        GPUTsit5(), (u, p, t) -> u, false, SVector(one(T)), zero(T), one(T), T(1.0e-15),
+        nothing, T(1.0e-9), T(1.0e-6), nothing, nothing, CallbackSet(nothing), nothing
+    )
+    saved = DiffEqGPU.step!(integ, nothing, nothing)
+    @test saved == false
+    @test integ.retcode == SciMLBase.ReturnCode.DtLessThanMin
+end
+
+@testset "vectorized_solve/asolve save_start=false ($T)" for T in
+    (GROUP in ("CPU", "CUDA", "AMDGPU") ? (Float32, Float64) : (Float32,))
+    rhs(u, p, t) = SVector(p[1] * (u[2] - u[1]), u[1] * (p[2] - u[3]) - u[2], u[1] * u[2] - p[3] * u[3])
+    prob = ODEProblem{false}(rhs, SVector(T(1), T(0), T(0)), (zero(T), one(T)), SVector(T(10), T(28), T(8 / 3)))
+    probs = DiffEqGPU.adapt(backend, [DiffEqGPU.make_prob_compatible(prob) for _ in 1:4])
+
+    for alg in (GPUTsit5(), GPUTsit5IController())
+        ts2, us2 = DiffEqGPU.vectorized_asolve(
+            probs, prob, alg; dt = T(0.01), abstol = T(1.0e-6), reltol = T(1.0e-4),
+            save_everystep = false, save_start = true
+        )
+        ts1, us1 = DiffEqGPU.vectorized_asolve(
+            probs, prob, alg; dt = T(0.01), abstol = T(1.0e-6), reltol = T(1.0e-4),
+            save_everystep = false, save_start = false
+        )
+        @test size(ts1) == (1, 4)
+        @test size(us1) == (1, 4)
+        @test Array(ts1)[1, :] == Array(ts2)[2, :]
+        @test Array(us1)[1, :] == Array(us2)[2, :]
+
+        tsf2, usf2 = DiffEqGPU.vectorized_solve(
+            probs, prob, alg; dt = T(0.1), save_everystep = false, save_start = true
+        )
+        tsf1, usf1 = DiffEqGPU.vectorized_solve(
+            probs, prob, alg; dt = T(0.1), save_everystep = false, save_start = false
+        )
+        @test size(tsf1) == (1, 4)
+        @test size(usf1) == (1, 4)
+        @test Array(tsf1)[1, :] == Array(tsf2)[2, :]
+        @test Array(usf1)[1, :] == Array(usf2)[2, :]
+    end
+end
