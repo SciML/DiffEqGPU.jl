@@ -32,6 +32,16 @@ using DiffEqGPU, KernelAbstractions, SciMLBase, StaticArrays, Test
     @test all(i -> sol.u[i].t == Float32[0, 1], (1, 2, n - 1, n))
     @test all(i -> isapprox(sol.u[i].u[end][1], exp(0.2f0 + Float32(i % 4) / 10); rtol = 1.0f-6), (1, 2, n - 1, n))
 
+    endpoint_only = solve(
+        ensemble, GPUTsit5(), EnsembleGPUKernel(backend, 0.0);
+        trajectories = 16, adaptive = true, dt = 0.2f0,
+        save_everystep = false, save_start = false
+    )
+    @test endpoint_only.u isa Vector
+    @test length(endpoint_only.u) == 16
+    @test all(s -> s.t == Float32[1], endpoint_only.u)
+    @test all(i -> isapprox(endpoint_only.u[i].u[end][1], exp(0.2f0 + Float32(i % 4) / 10); rtol = 1.0f-6), 1:16)
+
     batched = solve(
         ensemble, GPUTsit5(), EnsembleGPUKernel(backend, 0.0);
         trajectories = 4, batch_size = 2, adaptive = true, dt = 0.2f0,
