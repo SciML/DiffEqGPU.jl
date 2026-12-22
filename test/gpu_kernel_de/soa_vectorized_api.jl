@@ -1,4 +1,4 @@
-using DiffEqGPU, SciMLBase, StaticArrays, Adapt, KernelAbstractions, Test
+using DiffEqGPU, SciMLBase, StaticArrays, Adapt, KernelAbstractions, ForwardDiff, Test
 
 const soa_backend = if get(ENV, "GROUP", "CPU") == "CUDA"
     using CUDA
@@ -83,12 +83,12 @@ end
         soa_backend,
         [
             DiffEqGPU.make_prob_compatible(
-                    remake(
-                        prob3;
-                        u0 = SVector{3, T}(u0_row[1], u0_row[2], u0_row[3]),
-                        p = SVector{3, T}(p3_mat[i, 1], p3_mat[i, 2], p3_mat[i, 3])
-                    )
-                ) for (i, u0_row) in enumerate(eachrow(Array(u0s_mat)))
+                remake(
+                    prob3;
+                    u0 = SVector{3, T}(u0_row[1], u0_row[2], u0_row[3]),
+                    p = SVector{3, T}(p3_mat[i, 1], p3_mat[i, 2], p3_mat[i, 3])
+                )
+            ) for (i, u0_row) in enumerate(eachrow(Array(u0s_mat)))
         ]
     )
     ps3_dev = adapt(soa_backend, p3_mat)
@@ -185,7 +185,34 @@ end
         end
     end
 
-    # 7. Validation errors
+    # 7. ForwardDiff.Dual parameter vector promotion on SoA path
+    if get(ENV, "GROUP", "CPU") in ("CPU", "CUDA")
+        prob_d = ODEProblem{false}(lorenz_soa, SVector{3, Float64}(1, 0, 0), (0.0, 1.0), SVector{1, Float64}(21))
+        rhos_d = collect(range(5.0, 21.0; length = 8))
+        ps_d = adapt(soa_backend, [ForwardDiff.Dual{Nothing}(r, 1.0) for r in rhos_d])
+        ts_d, us_d = DiffEqGPU.vectorized_asolve(
+            prob_d, GPUTsit5(); ps = ps_d, dt = 0.01, reltol = 1.0e-8, abstol = 1.0e-10,
+            save_everystep = false, save_start = false
+        )
+        @test size(ts_d) == (8,)
+        @test size(us_d) == (8, 3)
+        @test eltype(us_d) <: ForwardDiff.Dual
+        us_dh = Array(us_d)
+        eps_fd = 1.0e-6
+        ps_fd = adapt(soa_backend, vcat(rhos_d .+ eps_fd, rhos_d .- eps_fd))
+        _, us_fd = DiffEqGPU.vectorized_asolve(
+            prob_d, GPUTsit5(); ps = ps_fd, dt = 0.01, reltol = 1.0e-10, abstol = 1.0e-12,
+            save_everystep = false, save_start = false
+        )
+        us_fdh = Array(us_fd)
+        for i in 1:8, d in 1:3
+            g_ad = ForwardDiff.partials(us_dh[i, d], 1)
+            g_fd = (us_fdh[i, d] - us_fdh[i + 8, d]) / (2 * eps_fd)
+            @test g_ad ≈ g_fd rtol = 1.0e-4 atol = 1.0e-4
+        end
+    end
+
+    # 8. Validation errors
     @test_throws ArgumentError DiffEqGPU.vectorized_asolve(prob, GPUTsit5(); dt = T(0.01))
     @test_throws ArgumentError DiffEqGPU.vectorized_solve(prob, GPUTsit5(); dt = T(0.01))
     bad_u0s = adapt(soa_backend, zeros(T, n + 1, 3))

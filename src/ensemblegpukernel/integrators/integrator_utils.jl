@@ -47,6 +47,15 @@ end
 ) where {T <: Union{Float16, Float32, Float64}} = fastpower(qold, beta2)
 @inline _step_qold_factor(::GPUTsit5IController, qold, beta2) = one(qold)
 
+@inline _gpu_max(a::T, b::T) where {T <: Union{Float32, Float64}} = @fastmath max(a, b)
+@inline _gpu_min(a::T, b::T) where {T <: Union{Float32, Float64}} = @fastmath min(a, b)
+@inline _gpu_err2(tmp::StaticArrays.SArray{<:Any, T}) where {T <: Union{Float32, Float64}} =
+    sum(abs2, tmp) * inv(T(length(tmp)))
+@inline function _gpu_log2_f32(x::T) where {T <: Union{Float32, Float64}}
+    return @fastmath log2(Float32(clamp(x, T(floatmin(Float32)), T(floatmax(Float32)))))
+end
+@inline _gpu_exp2(::Type{T}, x::Float32) where {T <: Union{Float32, Float64}} = T(@fastmath exp2(x))
+
 # Whether a pending tstop before `tf` falls inside the step just accepted from `integ.t`.
 @inline function _tstop_in_step(integ, tf, ::Type{T}) where {T}
     tstops = integ.tstops

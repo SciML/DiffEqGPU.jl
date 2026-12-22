@@ -435,18 +435,33 @@ function _validate_soa_inputs(prob, u0s, ps)
     return get_backend(ref), size(ref, 1)
 end
 
-function _soa_state_eltype(prob, u0s)
-    if u0s isa AbstractMatrix
-        return eltype(u0s)
+function _soa_state_eltype(prob, u0s, ps = nothing)
+    Tu = if u0s isa AbstractMatrix
+        eltype(u0s)
     elseif u0s isa AbstractVector
         u_el = eltype(u0s)
-        return u_el <: SArray ? eltype(u_el) : u_el
+        u_el <: SArray ? eltype(u_el) : u_el
+    else
+        eltype(prob.u0)
     end
-    return eltype(prob.u0)
+    if ps !== nothing && Tu <: Real
+        Tp = if ps isa AbstractMatrix
+            eltype(ps)
+        else
+            p_el = eltype(ps)
+            p_el <: SArray ? eltype(p_el) : p_el
+        end
+        if Tp <: Real
+            Tu = promote_type(Tu, Tp)
+        end
+    end
+    return Tu
 end
 
-function _allocate_soa_outputs(backend, prob, u0s, n, ::Type{Tt}, len, endpoint_only::Bool) where {Tt}
-    Tu = _soa_state_eltype(prob, u0s)
+function _allocate_soa_outputs(
+        backend, prob, u0s, n, ::Type{Tt}, len, endpoint_only::Bool, ps = nothing
+    ) where {Tt}
+    Tu = _soa_state_eltype(prob, u0s, ps)
     if endpoint_only
         ts = allocate(backend, Tt, (n,))
         us = if prob.u0 isa SArray
@@ -511,7 +526,7 @@ function vectorized_solve(
         else
             len = save_start ? 2 : 1
         end
-        ts, us = _allocate_soa_outputs(backend, prob, u0s, n, typeof(dt), len, endpoint_only)
+        ts, us = _allocate_soa_outputs(backend, prob, u0s, n, typeof(dt), len, endpoint_only, ps)
         if save_everystep || haskey(prob.kwargs, :saveat)
             _init_time_matrix!(ts, prob.tspan[1])
         end
@@ -532,7 +547,7 @@ function vectorized_solve(
         end
         saveat_converted = adapt(backend, saveat_converted)
         ts, us = _allocate_soa_outputs(
-            backend, prob, u0s, n, typeof(dt), length(saveat_converted), false
+            backend, prob, u0s, n, typeof(dt), length(saveat_converted), false, ps
         )
         _init_time_matrix!(ts, prob.tspan[1])
     end
@@ -623,13 +638,13 @@ function vectorized_asolve(
         else
             len = save_start ? 2 : 1
         end
-        ts, us = _allocate_soa_outputs(backend, prob, u0s, n, typeof(dt), len, endpoint_only)
+        ts, us = _allocate_soa_outputs(backend, prob, u0s, n, typeof(dt), len, endpoint_only, ps)
         if save_everystep || haskey(prob.kwargs, :saveat)
             _init_time_matrix!(ts, prob.tspan[1])
         end
     else
         ts, us = _allocate_soa_outputs(
-            backend, prob, u0s, n, typeof(dt), length(saveat_converted), false
+            backend, prob, u0s, n, typeof(dt), length(saveat_converted), false, ps
         )
         _init_time_matrix!(ts, prob.tspan[1])
     end

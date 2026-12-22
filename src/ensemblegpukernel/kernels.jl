@@ -24,6 +24,14 @@
 end
 @inline _load_soa_p(ps::AbstractMatrix, prob, i) = _load_soa_sarray(ps, prob.p, i)
 
+@inline _soa_promote_u0(u0, p) = u0
+@inline function _soa_promote_u0(
+        u0::SArray{S, Tu}, p::Union{Tp, SArray{<:Any, Tp}}
+    ) where {S, Tu <: Real, Tp <: Real}
+    T = promote_type(Tu, Tp)
+    return T === Tu ? u0 : convert(SArray{S, T}, u0)
+end
+
 # Coalesced SoA trajectory output views (thread index `i` is always dimension 1).
 struct _SoAStateEndpointView{A, D}
     data::A
@@ -195,9 +203,17 @@ end
         if alg isa Union{GPUTsit5, GPUTsit5IController}
             # Keep accept and reject in a single loop so LLVM LICM does not hoist
             # stage-1 tableau products and `abs(uprev)` across a nested reject loop.
-            while integ.t < tspan[2] && integ.retcode == DiffEqBase.ReturnCode.Default
-                accepted, saved_in_cb = _trial_step!(integ, ts, us)
-                accepted && !saved_in_cb && savevalues!(integ, ts, us)
+            if u0 isa StaticArrays.SArray && eltype(u0) <: Union{Float32, Float64}
+                log2_qold2 = Float32(log2(Float32(integ.qold) * Float32(integ.qold)))
+                while integ.t < tspan[2] && integ.retcode == DiffEqBase.ReturnCode.Default
+                    accepted, saved_in_cb, log2_qold2 = _trial_step!(integ, ts, us, log2_qold2)
+                    accepted && !saved_in_cb && savevalues!(integ, ts, us)
+                end
+            else
+                while integ.t < tspan[2] && integ.retcode == DiffEqBase.ReturnCode.Default
+                    accepted, saved_in_cb = _trial_step!(integ, ts, us)
+                    accepted && !saved_in_cb && savevalues!(integ, ts, us)
+                end
             end
         else
             while integ.t < tspan[2] && integ.retcode == DiffEqBase.ReturnCode.Default
@@ -269,8 +285,8 @@ end
     ) where {save_everystep, save_start}
     i = @index(Global, Linear)
     dt = _load_kernel_arg(_dt)
-    u0_raw = _load_soa_u0(u0s, prob, i)
     p_raw = _load_soa_p(ps, prob, i)
+    u0_raw = _soa_promote_u0(_load_soa_u0(u0s, prob, i), p_raw)
     ts = _soa_tview(_ts, i)
     us = _soa_uview(_us, i, u0_raw)
     _run_ode_solve!(
@@ -289,8 +305,8 @@ end
     dt = _load_kernel_arg(_dt)
     abstol = _load_kernel_arg(_abstol)
     reltol = _load_kernel_arg(_reltol)
-    u0_raw = _load_soa_u0(u0s, prob, i)
     p_raw = _load_soa_p(ps, prob, i)
+    u0_raw = _soa_promote_u0(_load_soa_u0(u0s, prob, i), p_raw)
     ts = _soa_tview(_ts, i)
     us = _soa_uview(_us, i, u0_raw)
     _run_ode_asolve!(
