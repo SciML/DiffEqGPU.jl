@@ -7,11 +7,11 @@ using ForwardDiff
 using KernelAbstractions: CPU
 
 struct SaveModeLaunchRecorder
-    call::Base.RefValue{Tuple{Int, Bool, Int}}
+    call::Base.RefValue{Tuple{Int, Bool, Bool, Int}}
 end
 
-function (kernel::SaveModeLaunchRecorder)(arg::Int, ::Val{B}; ndrange::Int) where {B}
-    kernel.call[] = (arg, B, ndrange)
+function (kernel::SaveModeLaunchRecorder)(arg::Int, ::Val{B}, ::Val{S}; ndrange::Int) where {B, S}
+    kernel.call[] = (arg, B, S, ndrange)
     return nothing
 end
 
@@ -31,12 +31,12 @@ end
     end
 
     @testset "Runtime save mode launch" begin
-        call = Ref((0, false, 0))
+        call = Ref((0, false, false, 0))
         kernel = SaveModeLaunchRecorder(call)
-        for save_everystep in (true, false)
-            @test_opt DiffEqGPU._launch_ode_kernel(kernel, (3,), save_everystep, 2)
-            @test DiffEqGPU._launch_ode_kernel(kernel, (3,), save_everystep, 2) === nothing
-            @test call[] == (3, save_everystep, 2)
+        for save_everystep in (true, false), save_start in (true, false)
+            @test_opt DiffEqGPU._launch_ode_kernel(kernel, (3,), save_everystep, save_start, 2)
+            @test DiffEqGPU._launch_ode_kernel(kernel, (3,), save_everystep, save_start, 2) === nothing
+            @test call[] == (3, save_everystep, save_start, 2)
         end
     end
 

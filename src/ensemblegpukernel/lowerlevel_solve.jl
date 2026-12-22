@@ -1,7 +1,7 @@
 """
     vectorized_solve(
         probs, prob::Union{ODEProblem, SDEProblem}, alg; dt,
-        saveat = nothing, save_everystep = true, debug = false,
+        saveat = nothing, save_everystep = true, save_start = true, debug = false,
         callback = CallbackSet(nothing), tstops = nothing
     )
 
@@ -26,6 +26,9 @@ instead of a collection of `EnsembleSolution`s.
   - `saveat`: optional scalar, vector, or range of output times. `nothing` uses the regular
     time grid implied by `dt`.
   - `save_everystep`: whether to retain every fixed-step state when `saveat === nothing`.
+  - `save_start`: whether to retain the initial state when `saveat === nothing` and
+    `save_everystep == false`. Defaults to `true`; setting `false` allocates a single
+    endpoint row `(1, length(probs))`.
   - `debug`: reserved debugging option; it is accepted for compatibility with the solver
     interface.
   - `callback`: a GPU-compatible callback set. The default is `CallbackSet(nothing)`.
@@ -79,11 +82,20 @@ end
 _init_time_matrix!(ts::Array, t0) = fill!(ts, t0)
 
 # Split a runtime Bool into finite Val arguments before KA vararg dispatch.
-@inline function _launch_ode_kernel(kernel, args, save_everystep::Bool, ndrange)
+@inline function _launch_ode_kernel(kernel, args, save_everystep::Bool, save_start::Bool, ndrange)
     if save_everystep
-        kernel(args..., Val(true); ndrange)
+        _launch_ode_kernel(kernel, args, Val(true), save_start, ndrange)
     else
-        kernel(args..., Val(false); ndrange)
+        _launch_ode_kernel(kernel, args, Val(false), save_start, ndrange)
+    end
+    return nothing
+end
+
+@inline function _launch_ode_kernel(kernel, args, save_everystep::Val, save_start::Bool, ndrange)
+    if save_start
+        kernel(args..., save_everystep, Val(true); ndrange)
+    else
+        kernel(args..., save_everystep, Val(false); ndrange)
     end
     return nothing
 end
@@ -91,7 +103,7 @@ end
 function vectorized_solve(
         probs, prob::ODEProblem, alg;
         dt, saveat = nothing,
-        save_everystep = true,
+        save_everystep = true, save_start = true,
         debug = false, callback = CallbackSet(nothing), tstops = nothing,
         kwargs...
     )
@@ -110,10 +122,12 @@ function vectorized_solve(
                 len += length(tstops) - count(x -> x in tstops, timeseries)
             end
         else
-            len = 2
+            len = save_start ? 2 : 1
         end
         ts = allocate(backend, typeof(dt), (len, length(probs)))
-        _init_time_matrix!(ts, prob.tspan[1])
+        if save_everystep || haskey(prob.kwargs, :saveat)
+            _init_time_matrix!(ts, prob.tspan[1])
+        end
         us = allocate(backend, typeof(prob.u0), (len, length(probs)))
     else
         Tt = eltype(prob.tspan)
@@ -148,7 +162,7 @@ function vectorized_solve(
             probs, alg, us, ts, _pack_kernel_scalar(backend, dt), callback, device_tstops,
             saveat_converted,
         ),
-        save_everystep, length(probs)
+        save_everystep, save_start, length(probs)
     )
 
     return ts, us
@@ -227,7 +241,7 @@ end
 """
     vectorized_asolve(
         probs, prob::ODEProblem, alg; dt = 0.1f0,
-        saveat = nothing, save_everystep = false, abstol = 1.0f-6,
+        saveat = nothing, save_everystep = false, save_start = true, abstol = 1.0f-6,
         reltol = 1.0f-3, debug = false, callback = CallbackSet(nothing),
         tstops = nothing
     )
@@ -252,6 +266,9 @@ instead of a collection of `EnsembleSolution`s.
   - `saveat`: optional scalar, vector, or range of output times. `nothing` uses adaptive
     internal steps and the value of `save_everystep`.
   - `save_everystep`: whether to retain the adaptive internal steps. Defaults to `false`.
+  - `save_start`: whether to retain the initial state when `saveat === nothing` and
+    `save_everystep == false`. Defaults to `true`; setting `false` allocates a single
+    endpoint row `(1, length(probs))`.
   - `abstol`: absolute error tolerance. Defaults to `1.0f-6`.
   - `reltol`: relative error tolerance. Defaults to `1.0f-3`.
   - `debug`: accepted for compatibility with the vectorized solver interface.
@@ -281,7 +298,7 @@ function vectorized_asolve end
 function vectorized_asolve(
         probs, prob::ODEProblem, alg;
         dt = 0.1f0, saveat = nothing,
-        save_everystep = false,
+        save_everystep = false, save_start = true,
         abstol = 1.0f-6, reltol = 1.0f-3,
         debug = false, callback = CallbackSet(nothing), tstops = nothing,
         kwargs...
@@ -340,10 +357,12 @@ function vectorized_asolve(
         if save_everystep
             len = ceil(Int, (prob.tspan[2] - prob.tspan[1]) / dt) + 1
         else
-            len = 2
+            len = save_start ? 2 : 1
         end
         ts = allocate(backend, typeof(dt), (len, length(probs)))
-        _init_time_matrix!(ts, prob.tspan[1])
+        if save_everystep || haskey(prob.kwargs, :saveat)
+            _init_time_matrix!(ts, prob.tspan[1])
+        end
         us = allocate(backend, typeof(prob.u0), (len, length(probs)))
     else
         ts = allocate(backend, typeof(dt), (length(saveat_converted), length(probs)))
@@ -369,7 +388,7 @@ function vectorized_asolve(
             _pack_kernel_scalar(backend, abstol), _pack_kernel_scalar(backend, reltol),
             saveat_converted,
         ),
-        save_everystep, length(probs)
+        save_everystep, save_start, length(probs)
     )
 
     return ts, us

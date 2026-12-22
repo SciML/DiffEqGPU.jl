@@ -8,8 +8,8 @@
 @muladd @kernel function ode_solve_kernel(
         probs, alg, _us, _ts, _dt, callback,
         tstops,
-        saveat, ::Val{save_everystep}
-    ) where {save_everystep}
+        saveat, ::Val{save_everystep}, ::Val{save_start} = Val(true)
+    ) where {save_everystep, save_start}
     i = @index(Global, Linear)
     dt = _load_kernel_arg(_dt)
 
@@ -43,19 +43,19 @@
                 integ.cur_t += 1
                 @inbounds us[1] = u0
             end
-        else
+        elseif save_start || save_everystep
             @inbounds ts[integ.step_idx] = prob.tspan[1]
             @inbounds us[integ.step_idx] = u0
         end
 
         integ.step_idx += 1
-        while integ.t < tspan[2] && integ.retcode != DiffEqBase.ReturnCode.Terminated
+        while integ.t < tspan[2] && integ.retcode == DiffEqBase.ReturnCode.Default
             saved_in_cb = step!(integ, ts, us)
             !saved_in_cb && savevalues!(integ, ts, us)
         end
         if saveat === nothing && !save_everystep
-            @inbounds us[2] = integ.u
-            @inbounds ts[2] = integ.t
+            @inbounds us[end] = integ.u
+            @inbounds ts[end] = integ.t
         end
         if integ.t > tspan[2] && saveat === nothing
             @inbounds us[end] = integ(tspan[2])
@@ -64,7 +64,7 @@
     else
         @inbounds us[1] = prob.u0
         @inbounds ts[1] = prob.tspan[1]
-        if saveat === nothing && !save_everystep
+        if saveat === nothing && !save_everystep && save_start
             @inbounds us[2] = prob.u0
             @inbounds ts[2] = prob.tspan[1]
         end
@@ -75,8 +75,8 @@ end
         probs, alg, _us, _ts, _dt, callback, tstops,
         _abstol, _reltol,
         saveat,
-        ::Val{save_everystep}
-    ) where {save_everystep}
+        ::Val{save_everystep}, ::Val{save_start} = Val(true)
+    ) where {save_everystep, save_start}
     i = @index(Global, Linear)
     dt = _load_kernel_arg(_dt)
     abstol = _load_kernel_arg(_abstol)
@@ -105,6 +105,13 @@ end
             saveat
         )
 
+        # Seed FSAL derivative before the loop so LLVM can eliminate the
+        # `if integ.u_modified` RHS copy inside `step!` when no callbacks exist.
+        if alg isa Union{GPUTsit5, GPUTsit5IController}
+            integ.k7 = prob.f(u0, p_init, tspan[1])
+            integ.u_modified = false
+        end
+
         integ.cur_t = 0
         if saveat !== nothing
             integ.cur_t = 1
@@ -112,21 +119,22 @@ end
                 integ.cur_t += 1
                 @inbounds us[1] = u0
             end
-        else
+        elseif save_start || save_everystep
             @inbounds ts[1] = tspan[1]
             @inbounds us[1] = u0
         end
 
-        while integ.t < tspan[2] && integ.retcode != DiffEqBase.ReturnCode.Terminated
+        while integ.t < tspan[2] && integ.retcode == DiffEqBase.ReturnCode.Default
             saved_in_cb = step!(integ, ts, us)
             !saved_in_cb && savevalues!(integ, ts, us)
         end
 
-        # Endpoint-only output has two rows, so `us[end]` is `us[2]`. Skipping the
-        # interpolation there keeps `k1`-`k6` out of the loop-carried state.
+        # Endpoint-only output has `us[end]` at the final row (`2` with `save_start`,
+        # `1` without). Skipping the interpolation there keeps `k1`-`k6` out of the
+        # loop-carried state.
         if saveat === nothing && !save_everystep
-            @inbounds us[2] = integ.u
-            @inbounds ts[2] = integ.t
+            @inbounds us[end] = integ.u
+            @inbounds ts[end] = integ.t
         elseif integ.t > tspan[2] && saveat === nothing
             @inbounds us[end] = integ(tspan[2])
             @inbounds ts[end] = tspan[2]
@@ -134,7 +142,7 @@ end
     else
         @inbounds us[1] = prob.u0
         @inbounds ts[1] = prob.tspan[1]
-        if saveat === nothing && !save_everystep
+        if saveat === nothing && !save_everystep && save_start
             @inbounds us[2] = prob.u0
             @inbounds ts[2] = prob.tspan[1]
         end
