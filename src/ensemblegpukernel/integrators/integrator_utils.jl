@@ -47,6 +47,74 @@ end
 ) where {T <: Union{Float16, Float32, Float64}} = fastpower(qold, beta2)
 @inline _step_qold_factor(::GPUTsit5IController, qold, beta2) = one(qold)
 
+
+@inline function _gpu_max(a::T, b::T) where {T <: Union{Float32, Float64}}
+    return @fastmath max(a, b)
+end
+@inline function _gpu_min(a::T, b::T) where {T <: Union{Float32, Float64}}
+    return @fastmath min(a, b)
+end
+@inline function _gpu_err2(tmp::StaticArrays.SArray{<:Any, T}) where {T <: Union{Float32, Float64}}
+    return sum(abs2, tmp) * inv(T(length(tmp)))
+end
+@inline function _gpu_log2_f32(x::T) where {T <: Union{Float32, Float64}}
+    return @fastmath log2(Float32(clamp(x, T(floatmin(Float32)), T(floatmax(Float32)))))
+end
+@inline _gpu_exp2(::Type{T}, x::Float32) where {T <: Union{Float32, Float64}} = T(@fastmath exp2(x))
+
+@inline function _use_fast_stiff_pi(
+        ::Type{<:StaticArrays.SArray{<:Any, T}}, ::Type{T}
+    ) where {T <: Union{Float32, Float64}}
+    return true
+end
+@inline _use_fast_stiff_pi(::Type, ::Type) = false
+
+@inline function _gpu_stiff_err2(
+        err::S, uprev::S, u::S, abstol, reltol
+    ) where {T <: Union{Float32, Float64}, S <: StaticArrays.SArray{<:Any, T}}
+    tmp = err ./ (abstol .+ _gpu_max.(abs.(uprev), abs.(u)) .* reltol)
+    return _gpu_err2(tmp)
+end
+
+@inline function _gpu_stiff_pi_control(
+        err2::T, dt::T, log2_qold2::Float32,
+        beta1::T, beta2::T, qmax::T, qmin::T, gamma::T, qoldinit::T
+    ) where {T <: Union{Float32, Float64}}
+    if err2 > one(T)
+        if isinf(err2)
+            return false, dt * qmin, log2_qold2
+        end
+        log2_e2 = _gpu_log2_f32(err2)
+        return false, dt * _gpu_max(qmin, gamma * _gpu_exp2(T, Float32(-beta1 * 0.5) * log2_e2)), log2_qold2
+    end
+    log2_qoldinit2 = Float32(log2(Float32(qoldinit) * Float32(qoldinit)))
+    if isnan(err2)
+        return true, dt * err2, log2_qoldinit2
+    elseif iszero(err2)
+        return true, dt * min(qmax, gamma * qmax), log2_qoldinit2
+    else
+        log2_e2 = _gpu_log2_f32(err2)
+        expo = muladd(Float32(-beta1 * 0.5), log2_e2, Float32(beta2 * 0.5) * log2_qold2)
+        fac = _gpu_max(qmin, _gpu_min(qmax, gamma * _gpu_exp2(T, expo)))
+        return true, dt * fac, _gpu_max(log2_e2, log2_qoldinit2)
+    end
+end
+
+@inline function _stiff_pi_control_generic(
+        EEst, dt, qold, beta1, beta2, qmax, qmin, gamma, qoldinit
+    )
+    inv_q11 = _step_controller_pow(EEst, -beta1)
+    if EEst > 1
+        return false, dt * max(qmin, gamma * inv_q11), qold
+    end
+    if iszero(EEst)
+        fac = min(qmax, gamma * qmax)
+    else
+        fac = max(qmin, min(qmax, gamma * inv_q11 * _step_controller_pow(qold, beta2)))
+    end
+    return true, dt * fac, max(EEst, qoldinit)
+end
+
 # Whether a pending tstop before `tf` falls inside the step just accepted from `integ.t`.
 @inline function _tstop_in_step(integ, tf, ::Type{T}) where {T}
     tstops = integ.tstops
