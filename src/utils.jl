@@ -44,22 +44,15 @@ function make_prob_compatible(prob::ODEProblem{uType, tType, iip}) where {uType,
 
     p = make_parameter_compatible(prob.p)
     mm = prob.f.mass_matrix
-    f = if mm isa Union{StaticArrays.StaticArray, LinearAlgebra.UniformScaling}
-        prob.f
-    else
-        N = length(prob.u0)
-        oldf = prob.f
-        SciMLBase.ODEFunction{SciMLBase.isinplace(oldf), SciMLBase.specialization(oldf)}(
-            oldf.f;
-            jac = oldf.jac,
-            mass_matrix = StaticArrays.SMatrix{N, N}(mm),
-            initialization_data = oldf.initialization_data
-        )
+    if prob.u0 isa Union{StaticArrays.SArray, Number} &&
+            p isa Union{StaticArrays.SArray, Number, SciMLBase.NullParameters} &&
+            mm isa Union{StaticArrays.StaticArray, LinearAlgebra.UniformScaling} &&
+            isempty(prob.kwargs)
+        return ImmutableODEProblem{iip}(prob.f, prob.u0, prob.tspan, p, prob.problem_type)
     end
-    if isempty(prob.kwargs)
-        return ImmutableODEProblem{iip}(f, prob.u0, prob.tspan, p, prob.problem_type)
-    end
-    return ImmutableODEProblem{iip}(f, prob.u0, prob.tspan, p, prob.problem_type; prob.kwargs...)
+
+    prob = remake(prob; p = p)
+    return convert(ImmutableODEProblem, _maybe_convert_mass_matrix(prob))
 end
 
 function _initialized_problem_compatible(prob)
