@@ -61,9 +61,9 @@ end
         J::StaticMatrix{M, N}, residual
     ) where {M, N}
     if M < N
-        return transpose(J) * ((J * transpose(J)) \ residual)
+        return transpose(J) * linear_solve(J * transpose(J), residual)
     end
-    return (transpose(J) * J) \ (transpose(J) * residual)
+    return linear_solve(transpose(J) * J, transpose(J) * residual)
 end
 
 @inline initialization_residual_norm(residual) = sqrt(sum(abs2, residual))
@@ -112,10 +112,33 @@ end
     ) where {I, N}
     residual = scc_block_residual(prob, full_u, block)
     u0 = scc_block_state(full_u, block)
-    r0 = residual(u0)
-    # A linear block's residual is affine, so one Newton step is exact. Solving for the step
-    # avoids forming `J * u0`, which cancels against `r0` for states large next to the step.
-    u = u0 - linear_solve(ForwardDiff.jacobian(residual, u0), r0)
+    # A linear block's residual is affine, so one Newton step is exact. Evaluate `r0` and `J`
+    # together in one Dual pass when possible, and solve for the step to avoid forming `J * u0`.
+    r0, J = if u0 isa SVector{N, <:Union{Float16, Float32, Float64}}
+        T = eltype(u0)
+        tag = ForwardDiff.Tag{typeof(residual), T}
+        u_dual = SVector{N}(
+            ntuple(Val(N)) do i
+                partials = ForwardDiff.Partials(
+                    ntuple(j -> ifelse(j == i, one(T), zero(T)), Val(N))
+                )
+                @inbounds ForwardDiff.Dual{tag}(u0[i], partials)
+            end
+        )
+        y_dual = @inline residual(u_dual)
+        r = SVector{N, T}(ntuple(i -> @inbounds(ForwardDiff.value(y_dual[i])), Val(N)))
+        jac = SMatrix{N, N, T}(
+            ntuple(Val(N * N)) do idx
+                j = (idx - 1) ÷ N + 1
+                i = (idx - 1) % N + 1
+                @inbounds ForwardDiff.partials(y_dual[i], j)
+            end
+        )
+        r, jac
+    else
+        residual(u0), ForwardDiff.jacobian(residual, u0)
+    end
+    u = u0 - linear_solve(J, r0)
     tolerance = abstol + reltol * initialization_residual_norm(r0)
     return u, initialization_residual_norm(residual(u)) <= tolerance
 end
@@ -148,9 +171,11 @@ end
     residual = nonlinear_prob.f(u, nonlinear_prob.p)
     # Block-level success trusts the lowered block layout; the full residual also has to
     # vanish, so a layout that is not actually block-triangular cannot pass silently.
-    r0 = nonlinear_prob.f(nonlinear_prob.u0, nonlinear_prob.p)
-    tolerance = abstol + reltol * initialization_residual_norm(r0)
-    success = success && initialization_residual_norm(residual) <= tolerance
+    if success
+        r0 = nonlinear_prob.f(nonlinear_prob.u0, nonlinear_prob.p)
+        tolerance = abstol + reltol * initialization_residual_norm(r0)
+        success = initialization_residual_norm(residual) <= tolerance
+    end
     retcode = success ? ReturnCode.Success : ReturnCode.Failure
     return SciMLBase.build_solution(nonlinear_prob, alg, u, residual; retcode)
 end
@@ -161,8 +186,9 @@ end
 @inline function gpu_rectangular_gauss_newton_solve(prob, abstol; maxiters = 1000)
     u = prob.u0
     residual = prob.f(u, prob.p)
+    abstol2 = abstol * abstol
     for _ in 1:maxiters
-        if initialization_residual_norm(residual) <= abstol
+        if sum(abs2, residual) <= abstol2
             return SciMLBase.build_solution(
                 prob, SimpleGaussNewton(), u, residual; retcode = ReturnCode.Success
             )
