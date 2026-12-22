@@ -178,6 +178,9 @@ function SciMLBase.__solve(
     end
 end
 
+@inline _make_ensemble_context(
+    i, ::Nothing, ::typeof(SciMLBase.default_rng_func), ::Nothing
+) = SciMLBase.EnsembleContext(i, 1, 0, nothing, nothing, nothing)
 function _make_ensemble_context(i, sim_seeds, rng_func, master_rng)
     sim_seed = sim_seeds !== nothing ? sim_seeds[i] : nothing
     pre_ctx = SciMLBase.EnsembleContext(i, 1, 0, sim_seed, nothing, master_rng)
@@ -223,11 +226,15 @@ _shallow_reconstruct_problem(prob) = deepcopy(prob)
         deepcopy(prob)
 end
 
-@noinline function _make_kernel_problem(ensembleprob, i, sim_seeds, rng_func::F, master_rng) where {F}
+@inline function _make_kernel_problem_primal(ensembleprob, i, sim_seeds, rng_func::F, master_rng) where {F}
     ctx = _make_ensemble_context(i, sim_seeds, rng_func, master_rng)
     prob = ensembleprob.safetycopy ? _safety_copy_ensemble_prob(ensembleprob.prob) :
         ensembleprob.prob
     return make_prob_compatible(ensembleprob.prob_func(prob, ctx))
+end
+
+@noinline function _make_kernel_problem(ensembleprob, i, sim_seeds, rng_func::F, master_rng) where {F}
+    return _make_kernel_problem_primal(ensembleprob, i, sim_seeds, rng_func, master_rng)
 end
 
 # Enzyme needs reference storage for host aggregate shadows, but primal solves do not.
@@ -244,21 +251,75 @@ end
     return within_autodiff() ? _kernel_record(adapted) : adapted
 end
 
-function _prepare_kernel_problems(ensembleprob, backend, I, sim_seeds, rng_func::F, master_rng) where {F}
-    first_prob = _make_kernel_problem(ensembleprob, first(I), sim_seeds, rng_func, master_rng)
-    first_adapted = _adapt_kernel_problem(backend, first_prob)
-    first_ref = _wrap_kernel_host(first_prob)
+function _prepare_kernel_problems_with_tspan_check(
+        ensembleprob, backend, I, sim_seeds, rng_func::F, master_rng
+    ) where {F}
     n = length(I)
-    probs = Vector{typeof(first_ref)}(undef, n)
-    adapted_probs = Vector{typeof(first_adapted)}(undef, n)
-    @inbounds probs[1] = first_ref
-    @inbounds adapted_probs[1] = first_adapted
-    # Adapt during construction: a separate broadcast over isbits problems loses Enzyme gradients.
-    @inbounds for j in 2:n
-        prob = _make_kernel_problem(ensembleprob, I[j], sim_seeds, rng_func, master_rng)
-        probs[j] = _wrap_kernel_host(prob)
-        adapted_probs[j] = _adapt_kernel_problem(backend, prob)
+    if within_autodiff()
+        first_prob = _make_kernel_problem(ensembleprob, first(I), sim_seeds, rng_func, master_rng)
+        first_adapted = _adapt_kernel_problem(backend, first_prob)
+        first_ref = _wrap_kernel_host(first_prob)
+        first_tspan = first_prob.tspan
+        same_tspan = true
+        probs = Vector{typeof(first_ref)}(undef, n)
+        adapted_probs = Vector{typeof(first_adapted)}(undef, n)
+        @inbounds probs[1] = first_ref
+        @inbounds adapted_probs[1] = first_adapted
+        # Adapt during construction: a separate broadcast over isbits problems loses Enzyme gradients.
+        @inbounds for j in 2:n
+            prob = _make_kernel_problem(ensembleprob, I[j], sim_seeds, rng_func, master_rng)
+            probs[j] = _wrap_kernel_host(prob)
+            adapted_probs[j] = _adapt_kernel_problem(backend, prob)
+            same_tspan &= isequal(prob.tspan, first_tspan)
+        end
+        return probs, adapted_probs, same_tspan
     end
+
+    first_prob = _make_kernel_problem_primal(ensembleprob, first(I), sim_seeds, rng_func, master_rng)
+    first_adapted = _adapt_kernel_problem(backend, first_prob)
+    first_tspan = first_prob.tspan
+    same_tspan = true
+    adapted_probs = Vector{typeof(first_adapted)}(undef, n)
+    @inbounds adapted_probs[1] = first_adapted
+
+    # Outside autodiff, share one vector when `adapt` returns the same object,
+    # allocating a separate host vector lazily on the first mismatch. Every
+    # trajectory is still adapted exactly once in order.
+    if first_adapted === first_prob
+        probs = nothing
+        @inbounds for j in 2:n
+            prob = _make_kernel_problem_primal(ensembleprob, I[j], sim_seeds, rng_func, master_rng)
+            adapted = _adapt_kernel_problem(backend, prob)
+            adapted_probs[j] = adapted
+            if probs === nothing
+                if adapted !== prob
+                    probs = Vector{typeof(first_prob)}(undef, n)
+                    copyto!(probs, 1, adapted_probs, 1, j - 1)
+                    probs[j] = prob
+                end
+            else
+                probs[j] = prob
+            end
+            same_tspan &= isequal(prob.tspan, first_tspan)
+        end
+        return probs === nothing ? adapted_probs : probs, adapted_probs, same_tspan
+    end
+
+    probs = Vector{typeof(first_prob)}(undef, n)
+    @inbounds probs[1] = first_prob
+    @inbounds for j in 2:n
+        prob = _make_kernel_problem_primal(ensembleprob, I[j], sim_seeds, rng_func, master_rng)
+        probs[j] = prob
+        adapted_probs[j] = _adapt_kernel_problem(backend, prob)
+        same_tspan &= isequal(prob.tspan, first_tspan)
+    end
+    return probs, adapted_probs, same_tspan
+end
+
+function _prepare_kernel_problems(ensembleprob, backend, I, sim_seeds, rng_func::F, master_rng) where {F}
+    probs, adapted_probs, _ = _prepare_kernel_problems_with_tspan_check(
+        ensembleprob, backend, I, sim_seeds, rng_func, master_rng
+    )
     return probs, adapted_probs
 end
 
@@ -278,7 +339,7 @@ end
     end
     return SciMLBase.build_solution(
         prob, alg, @view(ts[1:sol_idx, i]), @view(us[1:sol_idx, i]);
-        k = nothing, stats = nothing, calculate_error = false,
+        k = nothing, stats = nothing, calculate_error = false, dense = false,
         retcode = sol_idx != n ? ReturnCode.Terminated : ReturnCode.Success
     )
 end
@@ -293,10 +354,18 @@ function _build_kernel_solutions(
         )
         sols = Vector{typeof(first_sol)}(undef, n)
         @inbounds sols[1] = first_sol
-        @inbounds for i in 2:n
-            sols[i] = _kernel_solution(
-                _unwrap_kernel_host(kernel_probs[i]), alg, solts, kernel_solus, i
-            )
+        if Threads.nthreads() > 1 && n >= 4096
+            Threads.@threads :static for i in 2:n
+                @inbounds sols[i] = _kernel_solution(
+                    _unwrap_kernel_host(kernel_probs[i]), alg, solts, kernel_solus, i
+                )
+            end
+        else
+            @inbounds for i in 2:n
+                sols[i] = _kernel_solution(
+                    _unwrap_kernel_host(kernel_probs[i]), alg, solts, kernel_solus, i
+                )
+            end
         end
         return sols
     end
@@ -325,16 +394,10 @@ function batch_solve(
     @assert !isempty(I)
 
     return if ensemblealg isa EnsembleGPUKernel
-        kernel_probs, adapted_kernel_probs = _prepare_kernel_problems(
+        kernel_probs, adapted_kernel_probs, same_tspan = _prepare_kernel_problems_with_tspan_check(
             ensembleprob, ensemblealg.dev, I, sim_seeds, rng_func, master_rng
         )
-        if !all(
-                Base.Fix2(
-                    (prob1, prob2) -> isequal(_unwrap_kernel_host(prob1).tspan, _unwrap_kernel_host(prob2).tspan),
-                    kernel_probs[1]
-                ),
-                kernel_probs
-            )
+        if !same_tspan
             if !iszero(ensemblealg.cpu_offload)
                 error("Different time spans in an Ensemble Simulation with CPU offloading is not supported yet.")
             end

@@ -37,13 +37,29 @@ gpu_prob = DiffEqGPU.make_prob_compatible(prob)
 make_prob_compatible(prob; kwargs...) = prob
 make_parameter_compatible(p) = p
 
-function make_prob_compatible(prob::T) where {T <: ODEProblem}
+function make_prob_compatible(prob::ODEProblem{uType, tType, iip}) where {uType, tType, iip}
     if SciMLBase.has_initialization_data(prob.f)
         return _initialized_problem_compatible(prob)
     end
 
-    prob = remake(prob; p = make_parameter_compatible(prob.p))
-    return convert(ImmutableODEProblem, _maybe_convert_mass_matrix(prob))
+    p = make_parameter_compatible(prob.p)
+    mm = prob.f.mass_matrix
+    f = if mm isa Union{StaticArrays.StaticArray, LinearAlgebra.UniformScaling}
+        prob.f
+    else
+        N = length(prob.u0)
+        oldf = prob.f
+        SciMLBase.ODEFunction{SciMLBase.isinplace(oldf), SciMLBase.specialization(oldf)}(
+            oldf.f;
+            jac = oldf.jac,
+            mass_matrix = StaticArrays.SMatrix{N, N}(mm),
+            initialization_data = oldf.initialization_data
+        )
+    end
+    if isempty(prob.kwargs)
+        return ImmutableODEProblem{iip}(f, prob.u0, prob.tspan, p, prob.problem_type)
+    end
+    return ImmutableODEProblem{iip}(f, prob.u0, prob.tspan, p, prob.problem_type; prob.kwargs...)
 end
 
 function _initialized_problem_compatible(prob)
