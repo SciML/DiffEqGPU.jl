@@ -34,11 +34,17 @@ end
     if isfinite(x) && x > zero(T)
         return fastpower(clamp(x, T(floatmin(Float32)), T(floatmax(Float32))), y)
     end
-    return ifelse(iszero(x), zero(T), x)
+    if iszero(x)
+        return y < zero(T) ? T(Inf) : zero(T)
+    end
+    return isinf(x) && x > zero(T) && y < zero(T) ? zero(T) : x
 end
 @inline _step_controller_pow(x, y) = _controller_pow(x, y)
 
 @inline _step_qold_factor(alg, qold, beta2) = _step_controller_pow(qold, beta2)
+@inline _step_qold_factor(
+    ::GPUTsit5, qold::T, beta2::T
+) where {T <: Union{Float16, Float32, Float64}} = fastpower(qold, beta2)
 @inline _step_qold_factor(::GPUTsit5IController, qold, beta2) = one(qold)
 
 # Whether a pending tstop before `tf` falls inside the step just accepted from `integ.t`.
