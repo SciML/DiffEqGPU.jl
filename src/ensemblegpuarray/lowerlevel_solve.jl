@@ -59,8 +59,9 @@ function vectorized_map_solve(
             any(prob -> !isequal(prob.tspan, first(batch).tspan), batch)
         throw(ArgumentError("`vectorized_map_solve` needs the same `tspan` for every dynamical problem; use `solve` with an `EnsembleProblem` for different time spans"))
     end
-    # Keep an n×1 matrix for singleton state batches (lower-level API contract).
-    u0 = hcat([Array(prob.u0) for prob in batch]...)
+    # One column per trajectory (an n×1 matrix for a single one, as the lower-level API
+    # returns), with a non-vector state flattened in column-major order.
+    u0 = hcat([vec(Array(prob.u0)) for prob in batch]...)
     p = pack_ordinary_parameters(batch)
 
     prob = first(batch)

@@ -60,7 +60,7 @@ end
     return nothing
 end
 
-column_rhs(f, prob) = f.f
+column_rhs(f, prob) = shaped_state(f.f, prob)
 # The halves can be `ODEFunction`s, whose fields (like a `colorvec`) needn't be isbits.
 function column_rhs(f::SciMLBase.DynamicalODEFunction, prob)
     iip = SciMLBase.isinplace(f)
@@ -68,6 +68,47 @@ function column_rhs(f::SciMLBase.DynamicalODEFunction, prob)
     return DynamicalColumnRHS{iip}(unwrap_rhs(f.f1), f2, length(prob.u0.x[1]))
 end
 unwrap_rhs(f) = f isa SciMLBase.AbstractODEFunction ? f.f : f
+
+# Each trajectory's state is flattened into a column of the batch, so when `u0` isn't a
+# vector (a matrix, say), the column is given the shape of `u0` again before it's passed
+# on. `reshape` can't do that in the kernels: its size check formats an error message,
+# which doesn't compile for GPUs.
+struct ShapedColumn{T, N, C <: AbstractVector{T}} <: AbstractArray{T, N}
+    column::C
+    dims::NTuple{N, Int}
+end
+Base.size(u::ShapedColumn) = u.dims
+Base.IndexStyle(::Type{<:ShapedColumn}) = IndexLinear()
+Base.@propagate_inbounds Base.getindex(u::ShapedColumn, i::Int) = u.column[i]
+Base.@propagate_inbounds function Base.setindex!(u::ShapedColumn, x, i::Int)
+    u.column[i] = x
+    return u
+end
+
+# `ShapedState` shapes the state and the derivative, as `f(du, u, p, t)`, `f(u, p, t)`, `g`
+# and `tgrad` take them; `ShapedJacobian` only the state, as the Jacobian is always
+# `length(u0) × length(u0)`.
+struct ShapedState{F, N}
+    f::F
+    dims::NTuple{N, Int}
+end
+@inline (f::ShapedState)(du, u, p, t) =
+    f.f(ShapedColumn(du, f.dims), ShapedColumn(u, f.dims), p, t)
+@inline (f::ShapedState)(u, p, t) = f.f(ShapedColumn(u, f.dims), p, t)
+
+struct ShapedJacobian{F, N}
+    jac::F
+    dims::NTuple{N, Int}
+end
+@inline (f::ShapedJacobian)(J, u, p, t) = f.jac(J, ShapedColumn(u, f.dims), p, t)
+@inline (f::ShapedJacobian)(u, p, t) = f.jac(ShapedColumn(u, f.dims), p, t)
+
+shaped_state(f, prob) = prob.u0 isa AbstractVector ? f : ShapedState(f, size(prob.u0))
+shaped_jacobian(jac, prob) = prob.u0 isa AbstractVector ? jac : ShapedJacobian(jac, size(prob.u0))
+
+# The solutions get the shape of `u0` back as well. This runs on the host, where `reshape`
+# is fine.
+solution_column(u, j, u0) = u0 isa AbstractVector ? @view(u[:, j]) : reshape(@view(u[:, j]), size(u0))
 
 # A `SecondOrderODEProblem` fills in `f2` as `du .= v` (in place) or `v`, defined in
 # SciMLBase. The broadcast can throw a `DimensionMismatch`, and formatting its message in a
@@ -92,7 +133,16 @@ function check_array_batch(probs)
     if any(prob -> (prob.f isa SciMLBase.DynamicalODEFunction) != dynamical, probs)
         throw(ArgumentError("array ensembles can't mix dynamical and ordinary problems"))
     end
-    dynamical || return nothing
+    if !dynamical
+        # every column is reshaped to the first trajectory's `size(u0)`
+        dims = size(first(probs).u0)
+        for prob in probs
+            if size(prob.u0) != dims
+                throw(ArgumentError("array ensembles need the same size of `u0` in every trajectory, got $dims and $(size(prob.u0))"))
+            end
+        end
+        return nothing
+    end
     nv, nu = map(length, first(probs).u0.x)
     for prob in probs
         if !all(half -> half isa AbstractVector, prob.u0.x)
@@ -137,7 +187,7 @@ function generate_problem(
     end
 
     if SciMLBase.has_jac(prob.f)
-        _Wfact! = let jac = prob.f.jac,
+        _Wfact! = let jac = shaped_jacobian(prob.f.jac, prob),
                 kernel = DiffEqBase.isinplace(prob) ? W_kernel : W_kernel_oop
 
             function (W, u, p, gamma, t)
@@ -151,7 +201,7 @@ function generate_problem(
                 return lufact!(version, W)
             end
         end
-        _Wfact!_t = let jac = prob.f.jac,
+        _Wfact!_t = let jac = shaped_jacobian(prob.f.jac, prob),
                 kernel = DiffEqBase.isinplace(prob) ? Wt_kernel : Wt_kernel_oop
 
             function (W, u, p, gamma, t)
@@ -171,7 +221,7 @@ function generate_problem(
     end
 
     if SciMLBase.has_tgrad(prob.f)
-        _tgrad = let tgrad = ODETimeGradient(prob.f.tgrad),
+        _tgrad = let tgrad = ODETimeGradient(shaped_state(prob.f.tgrad, prob)),
                 kernel = DiffEqBase.isinplace(prob) ? gpu_kernel : gpu_kernel_oop
 
             function (J, u, p, t)
@@ -207,7 +257,7 @@ function generate_problem(prob::SDEProblem, u0, p, jac_prototype, colorvec)
         error("Incompatible problem detected. EnsembleGPUArray currently requires `prob.noise_rate_prototype === nothing`, i.e. only diagonal noise is currently supported. Track https://github.com/SciML/DiffEqGPU.jl/issues/331 for more information.")
     end
 
-    _f = let f = prob.f.f, kernel = DiffEqBase.isinplace(prob) ? gpu_kernel : gpu_kernel_oop
+    _f = let f = shaped_state(prob.f.f, prob), kernel = DiffEqBase.isinplace(prob) ? gpu_kernel : gpu_kernel_oop
         function (du, u, p, t)
             version = get_backend(u)
             wgs = workgroupsize(version, size(u, 2))
@@ -219,7 +269,7 @@ function generate_problem(prob::SDEProblem, u0, p, jac_prototype, colorvec)
         end
     end
 
-    _g = let f = prob.f.g, kernel = DiffEqBase.isinplace(prob) ? gpu_kernel : gpu_kernel_oop
+    _g = let f = shaped_state(prob.f.g, prob), kernel = DiffEqBase.isinplace(prob) ? gpu_kernel : gpu_kernel_oop
         function (du, u, p, t)
             version = get_backend(u)
             wgs = workgroupsize(version, size(u, 2))
@@ -232,7 +282,7 @@ function generate_problem(prob::SDEProblem, u0, p, jac_prototype, colorvec)
     end
 
     if SciMLBase.has_jac(prob.f)
-        _Wfact! = let jac = prob.f.jac,
+        _Wfact! = let jac = shaped_jacobian(prob.f.jac, prob),
                 kernel = DiffEqBase.isinplace(prob) ? W_kernel : W_kernel_oop
 
             function (W, u, p, gamma, t)
@@ -246,7 +296,7 @@ function generate_problem(prob::SDEProblem, u0, p, jac_prototype, colorvec)
                 return lufact!(version, W)
             end
         end
-        _Wfact!_t = let jac = prob.f.jac,
+        _Wfact!_t = let jac = shaped_jacobian(prob.f.jac, prob),
                 kernel = DiffEqBase.isinplace(prob) ? Wt_kernel : Wt_kernel_oop
 
             function (W, u, p, gamma, t)
@@ -266,7 +316,7 @@ function generate_problem(prob::SDEProblem, u0, p, jac_prototype, colorvec)
     end
 
     if SciMLBase.has_tgrad(prob.f)
-        _tgrad = let tgrad = prob.f.tgrad,
+        _tgrad = let tgrad = shaped_state(prob.f.tgrad, prob),
                 kernel = DiffEqBase.isinplace(prob) ? gpu_kernel : gpu_kernel_oop
 
             function (J, u, p, t)

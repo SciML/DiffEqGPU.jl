@@ -484,7 +484,7 @@ function solve_array_dt_groups(ensembleprob, probs, alg, ensemblealg, I; kwargs.
 end
 
 function solve_array_batch(ensembleprob, probs, alg, ensemblealg, I; kwargs...)
-    u0 = _hcat_batch([Array(prob.u0) for prob in probs])
+    u0 = _hcat_batch([vec(Array(prob.u0)) for prob in probs])
     first_prob = first(probs)
     shared_tspan = all(prob -> isequal(prob.tspan, first_prob.tspan), probs)
     batched_probs, p = if shared_tspan
@@ -586,7 +586,7 @@ function batch_solve_up(ensembleprob, probs, alg, ensemblealg, I, u0, p; kwargs.
     )
 
     us = Array.(sol.u)
-    solus = [[@view(us[i][:, j]) for i in 1:length(us)] for j in 1:length(probs)]
+    solus = [[solution_column(us[i], j, probs[j].u0) for i in 1:length(us)] for j in 1:length(probs)]
     return (sol, solus)
 end
 
