@@ -403,3 +403,280 @@ function vectorized_asolve(
     )
     error("Adaptive time-stepping is not supported yet with GPUEM.")
 end
+
+
+function _validate_soa_inputs(prob, u0s, ps)
+    if !(prob.u0 isa SArray)
+        throw(ArgumentError("SoA `vectorized_solve`/`vectorized_asolve` requires `prob.u0` to be an `SArray`."))
+    end
+    if u0s === nothing && ps === nothing
+        throw(ArgumentError("At least one of `u0s` or `ps` must be provided."))
+    end
+    if u0s !== nothing && ps !== nothing
+        n_u0 = size(u0s, 1)
+        n_p = size(ps, 1)
+        if n_u0 != n_p
+            throw(
+                ArgumentError(
+                    "`u0s` and `ps` must have the same number of trajectories (got $n_u0 and $n_p)."
+                )
+            )
+        end
+        bu = get_backend(u0s)
+        bp = get_backend(ps)
+        if typeof(bu) !== typeof(bp)
+            throw(
+                ArgumentError(
+                    "`u0s` and `ps` must reside on the same backend (got $(typeof(bu)) and $(typeof(bp)))."
+                )
+            )
+        end
+    end
+    if u0s isa AbstractMatrix
+        if !(prob.u0 isa SArray)
+            throw(ArgumentError("Matrix `u0s` requires `prob.u0` to be an `SArray`."))
+        end
+        if size(u0s, 2) != length(prob.u0)
+            throw(
+                ArgumentError(
+                    "Expected `size(u0s, 2) == $(length(prob.u0))`, got $(size(u0s, 2))."
+                )
+            )
+        end
+    end
+    if ps isa AbstractMatrix
+        if !(prob.p isa SArray)
+            throw(ArgumentError("Matrix `ps` requires `prob.p` to be an `SArray`."))
+        end
+        if size(ps, 2) != length(prob.p)
+            throw(
+                ArgumentError(
+                    "Expected `size(ps, 2) == $(length(prob.p))`, got $(size(ps, 2))."
+                )
+            )
+        end
+    end
+    ref = u0s !== nothing ? u0s : ps
+    return get_backend(ref), size(ref, 1)
+end
+
+function _soa_state_eltype(prob, u0s)
+    if u0s isa AbstractMatrix
+        return eltype(u0s)
+    elseif u0s isa AbstractVector
+        u_el = eltype(u0s)
+        return u_el <: SArray ? eltype(u_el) : u_el
+    end
+    return eltype(prob.u0)
+end
+
+function _allocate_soa_outputs(backend, prob, u0s, n, ::Type{Tt}, len, endpoint_only::Bool) where {Tt}
+    Tu = _soa_state_eltype(prob, u0s)
+    if endpoint_only
+        ts = allocate(backend, Tt, (n,))
+        us = if prob.u0 isa SArray
+            allocate(backend, Tu, (n, length(prob.u0)))
+        else
+            allocate(backend, Tu, (n,))
+        end
+    else
+        ts = allocate(backend, Tt, (n, len))
+        us = if prob.u0 isa SArray
+            allocate(backend, Tu, (n, length(prob.u0), len))
+        else
+            allocate(backend, Tu, (n, len))
+        end
+    end
+    return ts, us
+end
+
+"""
+    vectorized_solve(
+        prob::ODEProblem, alg; u0s = nothing, ps = nothing, dt,
+        saveat = nothing, save_everystep = true, save_start = true, debug = false,
+        callback = CallbackSet(nothing), tstops = nothing
+    )
+
+Structure-of-arrays (SoA) overload of `vectorized_solve`. Takes a single template
+`ODEProblem` and device-resident initial-state and/or parameter arrays (`u0s`, `ps`)
+with trajectory index along dimension 1 for coalesced memory access, avoiding host
+`Vector{ODEProblem}` construction and AoS uploads.
+
+# Output Layout
+
+  - When `saveat === nothing && !save_everystep && !save_start` (endpoint-only):
+    `ts` has shape `(N,)` and `us` has shape `(N, D)` for `SArray` states (or `(N,)` for
+    scalar states).
+  - Otherwise, `ts` has shape `(N, len)` and `us` has shape `(N, D, len)` for `SArray`
+    states (or `(N, len)` for scalar states).
+"""
+function vectorized_solve(
+        prob::ODEProblem, alg;
+        u0s = nothing, ps = nothing,
+        dt, saveat = nothing,
+        save_everystep = true, save_start = true,
+        debug = false, callback = CallbackSet(nothing), tstops = nothing,
+        kwargs...
+    )
+    backend, n = _validate_soa_inputs(prob, u0s, ps)
+    backend = maybe_prefer_blocks(backend)
+
+    prob = convert(ImmutableODEProblem, prob)
+    dt = convert(eltype(prob.tspan), dt)
+    saveat_converted = nothing
+    endpoint_only = saveat === nothing && !save_everystep && !save_start
+
+    if saveat === nothing
+        if save_everystep
+            timeseries = prob.tspan[1]:dt:prob.tspan[2]
+            len = length(timeseries)
+            if tstops !== nothing
+                len += length(tstops) - count(x -> x in tstops, timeseries)
+            end
+        else
+            len = save_start ? 2 : 1
+        end
+        ts, us = _allocate_soa_outputs(backend, prob, u0s, n, typeof(dt), len, endpoint_only)
+        if save_everystep || haskey(prob.kwargs, :saveat)
+            _init_time_matrix!(ts, prob.tspan[1])
+        end
+    else
+        Tt = eltype(prob.tspan)
+        saveat_converted = if saveat isa AbstractRange
+            Tt.(collect(range(Tt(first(saveat)), Tt(last(saveat)), length = length(saveat))))
+        elseif saveat isa AbstractVector
+            Tt.(collect(saveat))
+        else
+            t0, tf = Tt.(prob.tspan)
+            if Tt(saveat) == Tt(0.0)
+                Tt.([t0, tf])
+            else
+                num_points = Int(ceil(abs(tf - t0) / abs(Tt(saveat)))) + 1
+                Tt.(collect(range(t0, tf, length = num_points)))
+            end
+        end
+        saveat_converted = adapt(backend, saveat_converted)
+        ts, us = _allocate_soa_outputs(
+            backend, prob, u0s, n, typeof(dt), length(saveat_converted), false
+        )
+        _init_time_matrix!(ts, prob.tspan[1])
+    end
+
+    tstops = adapt(backend, tstops)
+    prob_dev = adapt(backend, prob)
+
+    if backend isa CPU
+        @warn "Running the kernel on CPU"
+    end
+
+    ode_solve_soa_kernel(backend)(
+        prob_dev, u0s, ps, alg, us, ts, _pack_kernel_scalar(backend, dt), callback, tstops,
+        saveat_converted, Val(save_everystep), Val(save_start);
+        ndrange = n
+    )
+
+    return ts, us
+end
+
+"""
+    vectorized_asolve(
+        prob::ODEProblem, alg; u0s = nothing, ps = nothing, dt = 0.1f0,
+        saveat = nothing, save_everystep = false, save_start = true, abstol = 1.0f-6,
+        reltol = 1.0f-3, debug = false, callback = CallbackSet(nothing),
+        tstops = nothing
+    )
+
+Structure-of-arrays (SoA) overload of `vectorized_asolve`. Takes a single template
+`ODEProblem` and device-resident initial-state and/or parameter arrays (`u0s`, `ps`)
+with trajectory index along dimension 1 for coalesced memory access, avoiding host
+`Vector{ODEProblem}` construction and AoS uploads.
+
+# Output Layout
+
+  - When `saveat === nothing && !save_everystep && !save_start` (endpoint-only):
+    `ts` has shape `(N,)` and `us` has shape `(N, D)` for `SArray` states (or `(N,)` for
+    scalar states).
+  - Otherwise, `ts` has shape `(N, len)` and `us` has shape `(N, D, len)` for `SArray`
+    states (or `(N, len)` for scalar states).
+"""
+function vectorized_asolve(
+        prob::ODEProblem, alg;
+        u0s = nothing, ps = nothing,
+        dt = 0.1f0, saveat = nothing,
+        save_everystep = false, save_start = true,
+        abstol = 1.0f-6, reltol = 1.0f-3,
+        debug = false, callback = CallbackSet(nothing), tstops = nothing,
+        kwargs...
+    )
+    backend, n = _validate_soa_inputs(prob, u0s, ps)
+    backend = maybe_prefer_blocks(backend)
+
+    Tt = eltype(prob.tspan)
+    if saveat !== nothing
+        if saveat isa Number
+            if Tt(saveat) == Tt(0.0)
+                saveat_converted = Tt.([prob.tspan[1], prob.tspan[2]])
+            else
+                t0, tf = Tt.(prob.tspan)
+                num_points = Int(ceil(abs(tf - t0) / abs(Tt(saveat)))) + 1
+                max_saveat_length = 100_000
+                if num_points > max_saveat_length
+                    error(
+                        "saveat would create too many save points ($num_points). " *
+                            "Consider using a larger saveat value."
+                    )
+                end
+                saveat_range = range(t0, tf, length = num_points)
+                saveat_converted = Tt.(collect(saveat_range))
+            end
+        elseif saveat isa AbstractRange || saveat isa AbstractArray
+            saveat_converted = Tt.(collect(saveat))
+        else
+            saveat_converted = saveat
+        end
+    else
+        saveat_converted = nothing
+    end
+
+    prob = convert(ImmutableODEProblem, prob)
+    dt = convert(eltype(prob.tspan), dt)
+    endpoint_only = saveat_converted === nothing && !save_everystep && !save_start
+
+    if saveat_converted === nothing
+        if save_everystep
+            len = ceil(Int, (prob.tspan[2] - prob.tspan[1]) / dt) + 1
+        else
+            len = save_start ? 2 : 1
+        end
+        ts, us = _allocate_soa_outputs(backend, prob, u0s, n, typeof(dt), len, endpoint_only)
+        if save_everystep || haskey(prob.kwargs, :saveat)
+            _init_time_matrix!(ts, prob.tspan[1])
+        end
+    else
+        ts, us = _allocate_soa_outputs(
+            backend, prob, u0s, n, typeof(dt), length(saveat_converted), false
+        )
+        _init_time_matrix!(ts, prob.tspan[1])
+    end
+
+    us = adapt(backend, us)
+    ts = adapt(backend, ts)
+    tstops = adapt(backend, tstops)
+    prob_dev = adapt(backend, prob)
+
+    if saveat_converted !== nothing
+        saveat_converted = adapt(backend, saveat_converted)
+    end
+    if backend isa CPU
+        @warn "Running the kernel on CPU"
+    end
+
+    ode_asolve_soa_kernel(backend)(
+        prob_dev, u0s, ps, alg, us, ts, _pack_kernel_scalar(backend, dt), callback, tstops,
+        _pack_kernel_scalar(backend, abstol), _pack_kernel_scalar(backend, reltol),
+        saveat_converted, Val(save_everystep), Val(save_start);
+        ndrange = n
+    )
+
+    return ts, us
+end
