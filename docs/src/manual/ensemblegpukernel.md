@@ -39,3 +39,11 @@ Changing the controller preserves the Tsit5 Runge–Kutta tableau but changes st
 selection and tolerance behavior. Any I-controlled variant should remain an
 explicit alternative, preserving the existing `GPUTsit5` behavior.
 `GPUTsit5IController()` provides this opt-in I-controller variant.
+
+## Differentiating saved trajectories
+
+During Enzyme differentiation, kernel ensemble solutions materialize saved time
+and state slices as dense host arrays to avoid activity-analysis errors in view
+offsets. These copies preserve sensitivities but add host allocations during AD.
+Ordinary solves retain direct views and the specialized solve path used by trimmed
+executables.
