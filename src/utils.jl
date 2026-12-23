@@ -37,12 +37,23 @@ gpu_prob = DiffEqGPU.make_prob_compatible(prob)
 make_prob_compatible(prob; kwargs...) = prob
 make_parameter_compatible(p) = p
 
+# Kernels need static state and parameter storage. Building `ImmutableODEProblem`
+# directly skips the conversion that `convert(ImmutableODEProblem, prob)` applies to
+# host `Vector` and `Matrix` values (SciMLBase's internal `staticarray_itize`), so
+# apply the same conversion here. Other values, including static arrays, pass through.
+_static_problem_storage(x) = x
+_static_problem_storage(x::Union{Vector, StaticArrays.SizedVector}) =
+    StaticArrays.SVector{length(x)}(x)
+_static_problem_storage(x::Union{Matrix, StaticArrays.SizedMatrix}) =
+    StaticArrays.SMatrix{size(x)...}(x)
+
 function make_prob_compatible(prob::ODEProblem{uType, tType, iip}) where {uType, tType, iip}
     if SciMLBase.has_initialization_data(prob.f)
         return _initialized_problem_compatible(prob)
     end
 
-    p = make_parameter_compatible(prob.p)
+    u0 = _static_problem_storage(prob.u0)
+    p = _static_problem_storage(make_parameter_compatible(prob.p))
     mm = prob.f.mass_matrix
     f = if mm isa Union{StaticArrays.StaticArray, LinearAlgebra.UniformScaling}
         prob.f
@@ -57,9 +68,9 @@ function make_prob_compatible(prob::ODEProblem{uType, tType, iip}) where {uType,
         )
     end
     if isempty(prob.kwargs)
-        return ImmutableODEProblem{iip}(f, prob.u0, prob.tspan, p, prob.problem_type)
+        return ImmutableODEProblem{iip}(f, u0, prob.tspan, p, prob.problem_type)
     end
-    return ImmutableODEProblem{iip}(f, prob.u0, prob.tspan, p, prob.problem_type; prob.kwargs...)
+    return ImmutableODEProblem{iip}(f, u0, prob.tspan, p, prob.problem_type; prob.kwargs...)
 end
 
 function _initialized_problem_compatible(prob)
