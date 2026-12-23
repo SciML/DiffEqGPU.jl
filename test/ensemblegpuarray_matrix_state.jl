@@ -1,8 +1,8 @@
 using DiffEqGPU, StaticArrays
 using OrdinaryDiffEq: Tsit5
 using OrdinaryDiffEqRosenbrock: Rosenbrock23
-using SciMLBase: ContinuousCallback, EnsembleProblem, EnsembleSerial, ODEFunction,
-    ODEProblem, ReturnCode, remake, solve
+using SciMLBase: ContinuousCallback, DiscreteCallback, EnsembleProblem, EnsembleSerial,
+    ODEFunction, ODEProblem, ReturnCode, remake, solve
 using Test
 
 include("utils.jl")
@@ -92,6 +92,43 @@ end
     end
 end
 
+# The callbacks index the state linearly, which means the same for a matrix and for the
+# column of the batch it's flattened into: `u[4]` is `U[2, 2]`.
+callbacks = Pair{String, Any}[
+    "discrete" => DiscreteCallback(
+        (u, t, integrator) -> t == 1.0f0,
+        integrator -> (@inbounds integrator.u[4] = 3.0f0; nothing)
+    ),
+]
+# Skipped on OpenCL: `Tsit5` copies an array onto itself at an event, which fails there with
+# `CL_MEM_COPY_OVERLAP`, for vector states as well.
+if GROUP != "OpenCL"
+    push!(
+        callbacks, "continuous" => ContinuousCallback(
+            (u, t, integrator) -> @inbounds(u[5]),
+            integrator -> (@inbounds integrator.u[6] = -integrator.u[6]; nothing)
+        )
+    )
+end
+
+@testset "$name callback" for (name, callback) in callbacks
+    prob = ODEProblem{true}(osc!, U0, tspan, Float32[1]; callback)
+    ens = EnsembleProblem(prob; prob_func, safetycopy = false)
+    kw = (;
+        trajectories = length(ks), abstol = 1.0f-7, reltol = 1.0f-7,
+        tstops = [1.0f0], save_everystep = false,
+    )
+    sol = solve(ens, Tsit5(), ensemble; kw...)
+    ref = solve(ens, Tsit5(), EnsembleSerial(); kw...)
+    for (i, k) in enumerate(ks)
+        @test sol.u[i].retcode == ReturnCode.Success
+        @test size(sol.u[i].u[end]) == size(U0)
+        @test Array(sol.u[i].u[end]) ≈ Array(ref.u[i].u[end]) rtol = 1.0f-3
+        # the callback changed the solution
+        @test !isapprox(Array(sol.u[i].u[end]), exact(k, tspan[2]); rtol = 1.0f-1)
+    end
+end
+
 if GROUP == "CPU"
     @testset "Rosenbrock23 with jac" begin
         prob = ODEProblem(ODEFunction{true}(osc!; jac = osc_jac!), U0, tspan, Float32[1])
@@ -127,9 +164,5 @@ if GROUP == "CPU"
             prob_func = (prob, ctx) -> ctx.sim_id == 1 ? prob : vector_prob
         )
         @test_throws ArgumentError solve(mixed, Tsit5(), ensemble; trajectories = 2)
-
-        callback = ContinuousCallback((U, t, integrator) -> U[1, 1], integrator -> nothing)
-        ens = EnsembleProblem(remake(prob; callback); safetycopy = false)
-        @test_throws ArgumentError solve(ens, Tsit5(), ensemble; trajectories = 2)
     end
 end

@@ -67,9 +67,6 @@ function generate_callback(prob, I, ensemblealg; kwargs...)
     if (prob_cb === nothing || isempty(prob_cb)) &&
             (kwarg_cb === nothing || isempty(kwarg_cb))
         return nothing
-    elseif !(ensemblealg isa EnsembleGPUKernel) && !(prob.u0 isa AbstractVector)
-        # the callback kernels pass each trajectory's state as a column of the batch
-        throw(ArgumentError("array ensembles don't support callbacks for a state that isn't a vector, got `u0` of size $(size(prob.u0))"))
     else
         return CallbackSet(
             generate_callback(prob_cb, I, ensemblealg),
