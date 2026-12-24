@@ -402,7 +402,7 @@ function batch_solve(
             if !iszero(ensemblealg.cpu_offload)
                 error("Different time spans in an Ensemble Simulation with CPU offloading is not supported yet.")
             end
-            if get(_unwrap_kernel_host(kernel_probs[1]).kwargs, :saveat, nothing) === nothing && !adaptive &&
+            if _problem_saveat(_unwrap_kernel_host(kernel_probs[1])) === nothing && !adaptive &&
                     get(kwargs, :save_everystep, true)
                 error("Using different time-spans require either turning off save_everystep or using saveat. If using saveat, it should be of same length across the ensemble.")
             end
@@ -427,11 +427,12 @@ function batch_solve(
             error("We don't have solvers implemented for this algorithm yet")
         end
 
-        _saveat = get(_unwrap_kernel_host(kernel_probs[1]).kwargs, :saveat, nothing)
-        saveat = _saveat === nothing ? get(kwargs, :saveat, nothing) : _saveat
+        saveat = _resolve_saveat(
+            _unwrap_kernel_host(kernel_probs[1]), get(kwargs, :saveat, nothing)
+        )
         solts, kernel_solus = batch_solve_up_kernel(
             ensembleprob, kernel_probs, adapted_kernel_probs, alg, ensemblealg, I,
-            adaptive; saveat, kwargs...
+            adaptive; kwargs..., saveat
         )
         _build_kernel_solutions(
             ensembleprob, kernel_probs, alg, solts, kernel_solus, I, sim_seeds, rng_func, master_rng

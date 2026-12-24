@@ -89,7 +89,7 @@ end
         prob, u0_raw, p_raw, alg, us, ts, dt, callback, tstops, saveat,
         ::Val{save_everystep}, ::Val{save_start}
     ) where {save_everystep, save_start}
-    _saveat = get(prob.kwargs, :saveat, nothing)
+    _saveat = _problem_saveat(prob)
     saveat = _saveat === nothing ? saveat : _saveat
 
     u0, p_init,
@@ -151,7 +151,7 @@ end
         prob, u0_raw, p_raw, alg, us, ts, dt, callback, tstops, abstol, reltol, saveat,
         ::Val{save_everystep}, ::Val{save_start}
     ) where {save_everystep, save_start}
-    _saveat = get(prob.kwargs, :saveat, nothing)
+    _saveat = _problem_saveat(prob)
     saveat = _saveat === nothing ? saveat : _saveat
 
     u0, p_init,
