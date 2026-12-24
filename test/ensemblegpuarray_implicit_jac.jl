@@ -94,6 +94,34 @@ end
     end
 end
 
+@testset "EnsembleGPUArray coupled Jacobians with affine time scaling" begin
+    rhs!(du, u, p, t) = (du[1] = -u[1] + p * u[2]; du[2] = -p * u[1] - u[2]; nothing)
+    rhs(u, p, t) = SVector(-u[1] + p * u[2], -p * u[1] - u[2])
+    jac!(J, u, p, t) = (J[1, 1] = J[2, 2] = -1; J[1, 2] = p; J[2, 1] = -p; nothing)
+    jac(u, p, t) = SMatrix{2, 2}(-one(p), -p, p, -one(p))
+    tspans = ((0.0f0, 0.5f0), (1.0f0, 3.0f0), (2.0f0, 6.0f0))
+    dt = 0.05f0
+    alg = Rodas5P()
+    for iip in (true, false)
+        f = iip ? ODEFunction(rhs!; jac = jac!) : ODEFunction(rhs; jac)
+        state = iip ? [1.0f0, 0.0f0] : SVector(1.0f0, 0.0f0)
+        prob = ODEProblem(f, state, first(tspans), 5.0f0)
+        prob_func = (prob, ctx) -> remake(prob; tspan = tspans[ctx.sim_id])
+        ens = EnsembleProblem(prob; prob_func, safetycopy = false)
+        sol = solve(
+            ens, alg, EnsembleGPUArray(backend, 0.0);
+            trajectories = length(tspans), adaptive = false, dt, save_everystep = false
+        )
+        for (i, tspan) in enumerate(tspans)
+            ref = solve(
+                remake(prob; tspan), alg;
+                adaptive = false, dt = (tspan[2] - tspan[1]) * dt, save_everystep = false
+            )
+            @test isapprox(Array(sol.u[i].u[end]), ref.u[end]; atol = 1.0f-5)
+        end
+    end
+end
+
 @testset "EnsembleGPUArray affine time gradient scaling range" begin
     tgrad!(dT, u, p, t) = (dT[1] = p; nothing)
     tgrad(u, p, t) = SVector(p)
