@@ -52,3 +52,18 @@ bounce = ContinuousCallback(height, bounce!; save_positions = (false, false))
     # An undone or missed bounce changes the final height by more than 10.
     @test maximum(errors) < 0.1
 end
+
+vector_callback = VectorContinuousCallback(
+    (out, u, t, integrator) -> (out[1] = u[1] - 1; nothing),
+    (integrator, idx) -> nothing, 1; save_positions = (false, false)
+)
+
+@testset "VectorContinuousCallback is refused, $(nameof(typeof(callback)))" for callback in
+    (vector_callback, CallbackSet(vector_callback, bounce))
+
+    prob = ODEProblem{false}(drift, SVector(0.0f0, 0.0f0), (0.0f0, 3.0f0))
+    @test_throws ArgumentError solve(
+        EnsembleProblem(prob, safetycopy = false), GPUTsit5(), EnsembleGPUKernel(backend, 0.0);
+        trajectories = 2, dt = 0.07f0, callback, merge_callbacks = true, save_everystep = false
+    )
+end

@@ -55,9 +55,12 @@ end
 
 generate_callback(::Tuple{}, I, ensemblealg) = nothing
 
-function generate_callback(x)
-    # will catch any VectorContinuousCallbacks
-    error("Callback unsupported")
+function generate_callback(::VectorContinuousCallback, I, ensemblealg)
+    throw(
+        ArgumentError(
+            lazy"`VectorContinuousCallback` is not supported by $(nameof(typeof(ensemblealg))). Pass its conditions as separate `ContinuousCallback`s in a `CallbackSet` instead."
+        )
+    )
 end
 
 function generate_callback(prob, I, ensemblealg; kwargs...)
