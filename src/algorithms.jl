@@ -111,6 +111,10 @@ This introduces the following limitations on its usage:
     trajectory. Reverse-mode gradients with a `ContinuousCallback` need `batch_size = 1`.
     A `ContinuousCallback` with `affect! = nothing` or `affect_neg! = nothing` still stops
     the shared step, and saves with `save_positions`, at crossings in that direction.
+  - When time spans differ, callback conditions and affects get each trajectory's own time.
+    It is converted from normalized time, so a condition like `t == 2.0` can miss by
+    rounding, except at the end of the time span. `tstops` and `saveat` passed to `solve`
+    are in normalized time on `[0, 1]`, like `dt`.
 
 !!! warn
 

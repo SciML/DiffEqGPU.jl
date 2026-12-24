@@ -81,6 +81,48 @@ wave_func(prob, ctx) = remake(prob; p = (amplitudes[ctx.sim_id],))
     end
 end
 
+@testset "different time spans, $(nameof(typeof(ensemblealg)))" for ensemblealg in ensemblealgs
+    tspans = ((0.0, 3.0), (1.0, 3.5), (0.5, 4.5), (-1.0, 2.0))
+    span_func(prob, ctx) = remake(prob; p = (ks[ctx.sim_id],), tspan = tspans[ctx.sim_id])
+    # The condition and affect use the parameters and the time as well as the state.
+    timed = ContinuousCallback(
+        (u, t, integrator) -> t - 1.0 - integrator.p[1] / 4,
+        integrator -> (integrator.u[1] += integrator.p[1] * integrator.t; nothing);
+        save_positions = (false, false)
+    )
+    # Applies after the last step too, so the result doesn't depend on the step sizes.
+    clamp_late = DiscreteCallback(
+        (u, t, integrator) -> t > 1.9 && integrator.p[1] < 1.2,
+        integrator -> (integrator.u[1] = integrator.p[1]; nothing); save_positions = (false, false)
+    )
+    for callback in (bump, timed, clamp_late)
+        prob = remake(decay_prob; callback)
+        @test final_error(prob, span_func, ensemblealg, 4) < 1.0e-6
+    end
+
+    # (0.9 - 0.2) * 1 + 0.2 < 0.9, but the last step must still reach the end.
+    end_spans = ((0.2, 0.9), (0.1, 0.7), (0.0, 3.0), (1.0, 3.5))
+    end_func(prob, ctx) = remake(prob; p = (ks[ctx.sim_id], end_spans[ctx.sim_id][2]), tspan = end_spans[ctx.sim_id])
+    for reached in (>=, ==)
+        at_end = DiscreteCallback(
+            (u, t, integrator) -> reached(t, integrator.p[2]), add(1.0); save_positions = (false, false)
+        )
+        @test final_error(remake(decay_prob; callback = at_end), end_func, ensemblealg, 4) < 1.0e-6
+    end
+
+    # x'' = -k x, bouncing off x = 0.
+    spring = DynamicalODEProblem(
+        (dv, v, x, p, t) -> (dv[1] = -p[1] * x[1]; nothing),
+        (dx, v, x, p, t) -> (dx[1] = v[1]; nothing),
+        [0.0], [1.0], (0.0, 3.0), (1.0,);
+        callback = ContinuousCallback(
+            (u, t, integrator) -> u[2], integrator -> (integrator.u[1] *= -0.8; nothing);
+            save_positions = (false, false)
+        )
+    )
+    @test final_error(spring, span_func, ensemblealg, 4) < 1.0e-6
+end
+
 @testset "different time steps, $(nameof(typeof(ensemblealg)))" for ensemblealg in ensemblealgs
     dts = (1 / 8, 1 / 16, 1 / 8, 1 / 16)
     dt_func(prob, ctx) = remake(prob; p = (ks[ctx.sim_id],), dt = dts[ctx.sim_id])
