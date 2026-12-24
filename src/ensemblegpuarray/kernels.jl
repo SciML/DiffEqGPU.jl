@@ -429,55 +429,96 @@ end
 end
 
 """
+    lufact!(backend, W, ipiv)
     lufact!(backend, W)
 
-Factorize each square matrix in a batched matrix array in place without pivoting.
+Factorize each square matrix in a batched matrix array in place.
+
+With `ipiv`, the factorization uses partial pivoting and records the row interchanges the
+way LAPACK's `getrf` does: in step `k`, row `k` of `W[:, :, i]` was swapped with row
+`ipiv[k, i]`. A singular matrix isn't an error, but solving with its factors gives
+non-finite values. Without `ipiv` there is no pivoting, and each `W[:, :, i]` must admit an LU
+factorization without zero pivots.
 
 The generic KernelAbstractions implementation factorizes one matrix per work item.
-Backend extensions may provide specialized implementations. The factorization is consumed
-by `LinSolveGPUSplitFactorize`; each slice `W[:, :, i]` must be square and admit LU
-factorization without zero pivots.
+Backend extensions may provide specialized implementations; `EnsembleGPUArray` calls the
+three-argument method. The factorization is consumed by a `LinSolveGPUSplitFactorize` that
+holds the same `ipiv`.
 
 # Arguments
 
   - `backend`: the execution backend.
   - `W`: a three-dimensional array whose first two dimensions contain one matrix per batch
     index.
+  - `ipiv`: an `Int32` matrix of size `(size(W, 1), size(W, 3))` on the same backend.
 
 # Returns
 
-`nothing`; `W` is mutated in place.
+`nothing`; `W` and `ipiv` are mutated in place.
 
 # Examples
 
 ```julia
-W = reshape([2.0f0, 0.0f0, 0.0f0, 3.0f0], 2, 2, 1)
-lufact!(CPU(), W)
+W = reshape([0.0f0, 2.0f0, 1.0f0, 3.0f0], 2, 2, 1)
+ipiv = zeros(Int32, 2, 1)
+lufact!(CPU(), W, ipiv)
 ```
 """
-function lufact!(backend::KernelAbstractions.Backend, W)
+function lufact!(backend::KernelAbstractions.Backend, W, ipiv = nothing)
     nfacts = size(W, 3)
     iszero(nfacts) && return nothing
     lufact!_kernel(backend)(
-        W, size(W, 1); ndrange = nfacts,
+        W, ipiv, size(W, 1); ndrange = nfacts,
         workgroupsize = workgroupsize(backend, nfacts)
     )
     return nothing
 end
 
-@kernel function lufact!_kernel(W, @Const(len))
+@kernel function lufact!_kernel(W, ipiv, @Const(len))
     i = @index(Global, Linear)
     _W = @inbounds @view(W[:, :, i])
-    generic_lufact!(_W, len)
+    generic_lufact!(_W, pivot_column(ipiv, i), len)
 end
 
-function lufact!(::CPU, W)
+function lufact!(::CPU, W, ipiv = nothing)
     len = size(W, 1)
     for i in 1:size(W, 3)
         _W = @inbounds @view(W[:, :, i])
-        generic_lufact!(_W, len)
+        generic_lufact!(_W, pivot_column(ipiv, i), len)
     end
     return nothing
+end
+
+# `ipiv === nothing` stands for factors computed without pivoting.
+@inline pivot_column(::Nothing, i) = nothing
+@inline pivot_column(ipiv, i) = @inbounds @view(ipiv[:, i])
+
+# The pivots of every batched `W` of one solve, by the identity of `W`. An integrator can
+# hold several, like `PDIRK44`, which factorizes and solves with two of them in parallel.
+struct LUPivots{P}
+    ipivs::IdDict{Any, P}
+    lock::ReentrantLock
+end
+
+LUPivots(::Nothing) = nothing
+function LUPivots(W)
+    P = typeof(similar(W, Int32, (0, 0)))
+    return LUPivots(IdDict{Any, P}(), ReentrantLock())
+end
+
+function pivoted_lufact!(backend, W, pivots::LUPivots)
+    ipiv = @lock pivots.lock get!(pivots.ipivs, W) do
+        similar(W, Int32, (size(W, 1), size(W, 3)))
+    end
+    return lufact!(backend, W, ipiv)
+end
+
+# The pivots that belong to the factors `W`.
+pivots_of(ipiv, W) = ipiv
+function pivots_of(pivots::LUPivots, W)
+    ipiv = @lock pivots.lock get(pivots.ipivs, W, nothing)
+    ipiv === nothing && error("the batched matrix was not factorized by `lufact!` in this solve")
+    return ipiv
 end
 
 struct FakeIntegrator{uType, tType, P}
@@ -489,7 +530,7 @@ end
 ### GPU Factorization
 """
     LinSolveGPUSplitFactorize()
-    LinSolveGPUSplitFactorize(len, nfacts)
+    LinSolveGPUSplitFactorize(len, nfacts, ipiv = nothing)
 
 A parameter-parallel `SciMLLinearSolveAlgorithm` for applying pre-factorized
 per-trajectory linear systems on a KernelAbstractions backend.
@@ -498,11 +539,15 @@ per-trajectory linear systems on a KernelAbstractions backend.
 
   - `len::Int`: the size of each factored linear system.
   - `nfacts::Int`: the number of factorizations stored in the batched factorization array.
+  - `ipiv`: the pivots written by `lufact!(backend, W, ipiv)`, or `nothing` for factors
+    computed without pivoting.
 
 # Arguments
 
   - `len::Int`: the size of each factored linear system.
   - `nfacts::Int`: the number of factorizations stored in the batched factorization array.
+  - `ipiv`: the pivots written by `lufact!(backend, W, ipiv)`, or `nothing` for factors
+    computed without pivoting.
 
 Most users do not need to construct this directly; `EnsembleGPUArray` installs it for
 compatible stiff ensemble solves.
@@ -517,10 +562,12 @@ A `LinSolveGPUSplitFactorize` selector configured for the supplied factorization
 linsolve = LinSolveGPUSplitFactorize(3, 256)
 ```
 """
-struct LinSolveGPUSplitFactorize <: LinearSolve.SciMLLinearSolveAlgorithm
+struct LinSolveGPUSplitFactorize{P} <: LinearSolve.SciMLLinearSolveAlgorithm
     len::Int
     nfacts::Int
+    ipiv::P
 end
+LinSolveGPUSplitFactorize(len, nfacts) = LinSolveGPUSplitFactorize(len, nfacts, nothing)
 LinSolveGPUSplitFactorize() = LinSolveGPUSplitFactorize(0, 0)
 
 LinearSolve.needs_concrete_A(::LinSolveGPUSplitFactorize) = true
@@ -530,7 +577,7 @@ function LinearSolve.init_cacheval(
         maxiters::Int, abstol, reltol, verbose::Union{Bool, LinearSolve.LinearVerbosity},
         assumptions::LinearSolve.OperatorAssumptions
     )
-    return LinSolveGPUSplitFactorize(linsol.len, length(u) ÷ linsol.len)
+    return LinSolveGPUSplitFactorize(linsol.len, length(u) ÷ linsol.len, linsol.ipiv)
 end
 
 function SciMLBase.solve!(
@@ -546,7 +593,7 @@ function SciMLBase.solve!(
     wgs = workgroupsize(version, p.nfacts)
     # Note that the matrix is already factorized, only ldiv is needed.
     ldiv!_kernel(version)(
-        A, x, p.len, p.nfacts;
+        A, x, pivots_of(p.ipiv, A), p.len, p.nfacts;
         ndrange = p.nfacts,
         workgroupsize = wgs
     )
@@ -559,7 +606,7 @@ function (p::LinSolveGPUSplitFactorize)(x, A, b, update_matrix = false; kwargs..
     copyto!(x, b)
     wgs = workgroupsize(version, p.nfacts)
     ldiv!_kernel(version)(
-        A, x, p.len, p.nfacts;
+        A, x, pivots_of(p.ipiv, A), p.len, p.nfacts;
         ndrange = p.nfacts,
         workgroupsize = wgs
     )
@@ -567,24 +614,54 @@ function (p::LinSolveGPUSplitFactorize)(x, A, b, update_matrix = false; kwargs..
 end
 
 function (p::LinSolveGPUSplitFactorize)(::Type{Val{:init}}, f, u0_prototype)
-    return LinSolveGPUSplitFactorize(size(u0_prototype)...)
+    return LinSolveGPUSplitFactorize(size(u0_prototype)..., p.ipiv)
 end
 
-@muladd @kernel function ldiv!_kernel(W, u, @Const(len), @Const(nfacts))
+@muladd @kernel function ldiv!_kernel(W, u, @Const(ipiv), @Const(len), @Const(nfacts))
     i = @index(Global, Linear)
     section = (1 + ((i - 1) * len)):(i * len)
     _W = @inbounds @view(W[:, :, i])
     _u = @inbounds @view u[section]
+    apply_pivots!(_u, pivot_column(ipiv, i), len)
     naivesolve!(_W, _u, len)
 end
 
-function generic_lufact!(A::AbstractMatrix{T}, minmn) where {T}
+# Swap the entries of `u` the way the factorization swapped the rows of its matrix.
+@inline apply_pivots!(u, ::Nothing, n) = nothing
+@inline function apply_pivots!(u, ipiv, n)
+    @inbounds for k in 1:n
+        p = ipiv[k]
+        u[k], u[p] = u[p], u[k]
+    end
+    return nothing
+end
+
+# Move the row with the largest entry of column `k` on or below the diagonal to row `k`.
+@inline pivot_row!(A, ::Nothing, k, n) = nothing
+@inline function pivot_row!(A, ipiv, k, n)
+    @inbounds begin
+        p = k
+        for i in (k + 1):n
+            abs(A[i, k]) > abs(A[p, k]) && (p = i)
+        end
+        ipiv[k] = p
+        if p != k
+            for j in 1:n
+                A[k, j], A[p, j] = A[p, j], A[k, j]
+            end
+        end
+    end
+    return nothing
+end
+
+function generic_lufact!(A::AbstractMatrix{T}, ipiv, minmn) where {T}
     m = n = minmn
     #@cuprintf "\n\nbefore lufact!\n"
     #__printjac(A, ii)
     #@cuprintf "\n"
     @inbounds for k in 1:minmn
         #@cuprintf "inner factorization loop\n"
+        pivot_row!(A, ipiv, k, minmn)
         # Scale first column
         Akkinv = inv(A[k, k])
         for i in (k + 1):m

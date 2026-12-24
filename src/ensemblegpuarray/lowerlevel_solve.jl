@@ -71,10 +71,11 @@ function vectorized_map_solve(
 end
 
 # `LinSolveGPUSplitFactorize` solves with the per-trajectory LU factors that the `Wfact`
-# generated from `f.jac` writes; without `f.jac` the algorithm keeps its own linear solver.
-function ensemble_array_alg(alg, f, len)
+# generated from `f.jac` writes, and with their `pivots`; without `f.jac` the
+# algorithm keeps its own linear solver.
+function ensemble_array_alg(alg, f, len, pivots)
     hasproperty(alg, :linsolve) && SciMLBase.has_jac(f) || return alg
-    return remake(alg, linsolve = LinSolveGPUSplitFactorize(len, -1))
+    return remake(alg, linsolve = LinSolveGPUSplitFactorize(len, -1, pivots))
 end
 
 function vectorized_map_solve_up(prob, alg, ensemblealg, I, u0, p; kwargs...)
@@ -105,9 +106,10 @@ function vectorized_map_solve_up(prob, alg, ensemblealg, I, u0, p; kwargs...)
         colorvec = nothing
     end
 
-    _alg = ensemble_array_alg(alg, prob.f, len)
+    pivots = LUPivots(jac_prototype)
+    _alg = ensemble_array_alg(alg, prob.f, len, pivots)
     _callback = generate_callback(prob, length(I), ensemblealg; kwargs...)
-    prob = generate_problem(prob, u0, p, jac_prototype, colorvec)
+    prob = generate_problem(prob, u0, p, jac_prototype, colorvec, pivots)
 
     return sol = solve(
         prob, _alg; kwargs..., callback = _callback, merge_callbacks = false,

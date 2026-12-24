@@ -15,10 +15,15 @@ DiffEqGPU.lufact!
 DiffEqGPU.LinSolveGPUSplitFactorize
 ```
 
-`lufact!` provides a KernelAbstractions fallback for batched LU without pivoting, including
-AMDGPU and JLArrays. CPU and CUDA have specialized implementations. Each matrix must admit
-factorization without zero pivots; the factors are stored in place for
-`LinSolveGPUSplitFactorize`.
+`lufact!(backend, W, ipiv)` provides a KernelAbstractions fallback for batched LU with
+partial pivoting, including AMDGPU and JLArrays. CPU and CUDA have specialized
+implementations. The factors are stored in `W` and the row interchanges in `ipiv`, for a
+`LinSolveGPUSplitFactorize(len, nfacts, ipiv)`. Without `ipiv`, `lufact!` doesn't pivot and
+each matrix must admit factorization without zero pivots.
+
+`EnsembleGPUArray` calls the three-argument method, so a backend extension with its own
+batched LU should implement that one. A singular matrix must not throw, so that it affects
+only its own trajectory.
 
 ## Problem Conversion
 
