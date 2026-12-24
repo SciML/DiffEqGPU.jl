@@ -81,6 +81,27 @@ end
     @views @inbounds f(du[:, i], u[:, i], ensemble_param(p, i), t)
 end
 
+# `du` holds `[dv; dx]` in physical time, so both halves are scaled like in `gpu_kernel`.
+@muladd @kernel function dynamical_kernel(
+        f, du, u,
+        @Const(params::AbstractArray{ParamWrapper{P, T}}),
+        @Const(t)
+    ) where {P, T}
+    i = @index(Global, Linear)
+    @inbounds p = params[i].params
+    @inbounds tspan = params[i].data
+    t_phys = (tspan[2] - tspan[1]) * t + tspan[1]
+    @views @inbounds f(du[:, i], u[:, i], p, t_phys)
+    @inbounds for j in 1:size(du, 1)
+        du[j, i] = du[j, i] * (tspan[2] - tspan[1])
+    end
+end
+
+@muladd @kernel function dynamical_kernel(f, du, u, @Const(p), @Const(t))
+    i = @index(Global, Linear)
+    @views @inbounds f(du[:, i], u[:, i], ensemble_param(p, i), t)
+end
+
 @muladd @kernel function gpu_kernel_oop(f, du, @Const(u), @Const(p), @Const(t))
     i = @index(Global, Linear)
     @views @inbounds x = f(u[:, i], ensemble_param(p, i), t)

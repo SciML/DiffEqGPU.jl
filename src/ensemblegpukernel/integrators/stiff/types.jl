@@ -9,6 +9,7 @@ mutable struct GPURosenbrock23Integrator{IIP, S, T, ST, P, F, TS, CB, AlgType} <
     t::T                  # current time
     t0::T                 # initial time, only for reinit
     dt::T                 # step size
+    dtstep::T             # size of the latest step, shorter than dt when it ends at a tstop
     tdir::T
     p::P                  # parameter container
     u_modified::Bool
@@ -51,7 +52,7 @@ const GPURB23I = GPURosenbrock23Integrator
         alg, f, copy(u0), copy(u0),
         copy(u0), t0, t0,
         t0,
-        dt,
+        dt, dt,
         sign(dt), p, true, tstops, 1,
         callback,
         save_everystep, saveat, 1, 1,
@@ -191,6 +192,7 @@ mutable struct GPURodas4Integrator{IIP, S, T, ST, P, F, TS, CB, TabType, AlgType
     t::T                  # current time
     t0::T                 # initial time, only for reinit
     dt::T                 # step size
+    dtstep::T             # size of the latest step, shorter than dt when it ends at a tstop
     tdir::T
     p::P                  # parameter container
     u_modified::Bool
@@ -236,7 +238,7 @@ const GPURodas4I = GPURodas4Integrator
         copy(u0), t0,
         t0,
         t0,
-        dt,
+        dt, dt,
         sign(dt), p,
         true,
         tstops, 1,
@@ -380,6 +382,7 @@ mutable struct GPURodas5PIntegrator{IIP, S, T, ST, P, F, TS, CB, TabType, AlgTyp
     t::T                  # current time
     t0::T                 # initial time, only for reinit
     dt::T                 # step size
+    dtstep::T             # size of the latest step, shorter than dt when it ends at a tstop
     tdir::T
     p::P                  # parameter container
     u_modified::Bool
@@ -426,7 +429,7 @@ const GPURodas5PI = GPURodas5PIntegrator
         copy(u0), t0,
         t0,
         t0,
-        dt,
+        dt, dt,
         sign(dt), p,
         true,
         tstops, 1,
@@ -563,6 +566,7 @@ mutable struct GPUKvaerno3Integrator{IIP, S, T, ST, P, F, TS, CB, TabType, AlgTy
     t::T                  # current time
     t0::T                 # initial time, only for reinit
     dt::T                 # step size
+    dtstep::T             # size of the latest step, shorter than dt when it ends at a tstop
     tdir::T
     p::P                  # parameter container
     u_modified::Bool
@@ -609,7 +613,7 @@ const GPUKvaerno3I = GPUKvaerno3Integrator
         t0,
         t0,
         t0,
-        dt,
+        dt, dt,
         sign(dt), p,
         true,
         tstops, 1,
@@ -745,6 +749,7 @@ mutable struct GPUKvaerno5Integrator{IIP, S, T, ST, P, F, TS, CB, TabType, AlgTy
     t::T                  # current time
     t0::T                 # initial time, only for reinit
     dt::T                 # step size
+    dtstep::T             # size of the latest step, shorter than dt when it ends at a tstop
     tdir::T
     p::P                  # parameter container
     u_modified::Bool
@@ -791,7 +796,7 @@ const GPUKvaerno5I = GPUKvaerno5Integrator
         t0,
         t0,
         t0,
-        dt,
+        dt, dt,
         sign(dt), p,
         true,
         tstops, 1,
@@ -919,8 +924,8 @@ end
 
 # GPURosenbrock23Integrator
 @inline function (integrator::GPURB23I)(t)
-    Θ = (t - integrator.tprev) / integrator.dt
-    return _ode_interpolant(Θ, integrator.dt, integrator.uprev, integrator)
+    Θ = (t - integrator.tprev) / integrator.dtstep
+    return _ode_interpolant(Θ, integrator.dtstep, integrator.uprev, integrator)
 end
 
 @inline function DiffEqBase.u_modified!(integrator::GPURB23I, bool::Bool)
@@ -939,8 +944,8 @@ end
 
 # GPURodas4Integrator
 @inline function (integrator::GPURodas4I)(t)
-    Θ = (t - integrator.tprev) / integrator.dt
-    return _ode_interpolant(Θ, integrator.dt, integrator.uprev, integrator)
+    Θ = (t - integrator.tprev) / integrator.dtstep
+    return _ode_interpolant(Θ, integrator.dtstep, integrator.uprev, integrator)
 end
 
 @inline function DiffEqBase.u_modified!(integrator::GPURodas4I, bool::Bool)
@@ -959,8 +964,8 @@ end
 
 # GPURodas5PIntegrator
 @inline function (integrator::GPURodas5PI)(t)
-    Θ = (t - integrator.tprev) / integrator.dt
-    return _ode_interpolant(Θ, integrator.dt, integrator.uprev, integrator)
+    Θ = (t - integrator.tprev) / integrator.dtstep
+    return _ode_interpolant(Θ, integrator.dtstep, integrator.uprev, integrator)
 end
 
 @inline function DiffEqBase.u_modified!(integrator::GPURodas5PI, bool::Bool)
@@ -979,8 +984,8 @@ end
 
 # GPUKvaerno3Integrator
 @inline function (integrator::GPUKvaerno3I)(t)
-    Θ = (t - integrator.tprev) / integrator.dt
-    return _ode_interpolant(Θ, integrator.dt, integrator.uprev, integrator)
+    Θ = (t - integrator.tprev) / integrator.dtstep
+    return _ode_interpolant(Θ, integrator.dtstep, integrator.uprev, integrator)
 end
 
 @inline function DiffEqBase.u_modified!(integrator::GPUKvaerno3I, bool::Bool)
@@ -999,8 +1004,8 @@ end
 
 # GPUKvaerno5Integrator
 @inline function (integrator::GPUKvaerno5I)(t)
-    Θ = (t - integrator.tprev) / integrator.dt
-    return _ode_interpolant(Θ, integrator.dt, integrator.uprev, integrator)
+    Θ = (t - integrator.tprev) / integrator.dtstep
+    return _ode_interpolant(Θ, integrator.dtstep, integrator.uprev, integrator)
 end
 
 @inline function DiffEqBase.u_modified!(integrator::GPUKvaerno5I, bool::Bool)

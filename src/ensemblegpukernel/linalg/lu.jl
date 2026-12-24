@@ -137,7 +137,14 @@ function __lu(A::StaticLUMatrix{M, N, T}, ::Val{Pivot}) where {M, N, T, Pivot}
         end
 
         # Update the rest
-        Arest = A[ps, tailindices(Val{N})] - Ls * Ufirst[:, tailindices(Val{N})]
+        cs = tailindices(Val{N})
+        Arest = SMatrix{M - 1, N - 1}(
+            ntuple(Val((M - 1) * (N - 1))) do idx
+                j = (idx - 1) ÷ (M - 1) + 1
+                i = (idx - 1) % (M - 1) + 1
+                @inbounds A[ps[i], cs[j]] - Ls[i] * Ufirst[1, cs[j]]
+            end
+        )
         Lrest, Urest, prest = __lu(Arest, Val(Pivot))
         p = [SVector{1, Int}(kp); ps[prest]]
         L = [[SVector{1}(one(eltype(Ls))); Ls[prest]] [

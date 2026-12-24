@@ -138,6 +138,12 @@ if GROUP in SUPPORTS_DOUBLE_PRECISION
     =#
 end
 
+if GROUP in ("JLArrays", "OpenCL", "CUDA", "AMDGPU", "Metal")
+    @time @safetestset "EnsembleGPUArray DynamicalODEFunction" begin
+        include("ensemblegpuarray_dynamical.jl")
+    end
+end
+
 if GROUP == "CPU"
     @time @safetestset "Public generic interfaces" begin
         include("public_interface.jl")
@@ -148,17 +154,50 @@ if GROUP == "CPU"
     @time @safetestset "EnsembleGPUArray scalar batch parameters" begin
         include("ensemblegpuarray_scalar_batch.jl")
     end
+    @time @safetestset "EnsembleGPUArray DynamicalODEFunction" begin
+        include("ensemblegpuarray_dynamical.jl")
+    end
     @time @safetestset "EnsembleGPUArray per-trajectory error norm" begin
         include("ensemblegpuarray_trajectory_norm.jl")
     end
     @time @safetestset "Kernel ensemble host storage" begin
         include("gpu_kernel_de/host_fastpath.jl")
     end
+    @time @safetestset "GPUKvaerno stage times" begin
+        include("gpu_kernel_de/stiff_ode/gpu_ode_kvaerno_stage_times.jl")
+    end
     @time @safetestset "Adaptive endpoint termination" begin
         include("gpu_kernel_de/adaptive_endpoint.jl")
     end
     @time @safetestset "Allocation Tests" begin
         include("alloc_tests.jl")
+    end
+end
+
+if GROUP in ("CPU", "CUDA")
+    @time @safetestset "SoA vectorized_solve and vectorized_asolve" begin
+        include("gpu_kernel_de/soa_vectorized_api.jl")
+    end
+    @time @safetestset "saveat in a step shortened by a tstop" begin
+        include("gpu_kernel_de/saveat_tstops.jl")
+    end
+    @time @safetestset "tstops after a ContinuousCallback event" begin
+        include("gpu_kernel_de/tstops_after_event.jl")
+    end
+    @time @safetestset "saveat before a ContinuousCallback event" begin
+        include("gpu_kernel_de/saveat_before_event.jl")
+    end
+    @time @safetestset "GPUKvaerno fixed-step dense output" begin
+        include("gpu_kernel_de/stiff_ode/gpu_ode_kvaerno_dense_output.jl")
+    end
+    @time @safetestset "Stiff and DAE solver regressions" begin
+        include("gpu_kernel_de/stiff_ode/stiff_perf_regression.jl")
+    end
+    @time @safetestset "ContinuousCallback event right after a tstop" begin
+        include("gpu_kernel_de/event_after_tstop.jl")
+    end
+    @time @safetestset "Multiple ContinuousCallbacks" begin
+        include("gpu_kernel_de/multiple_continuous_callbacks.jl")
     end
 end
 
@@ -174,7 +213,7 @@ if GROUP in ("CUDA", "JLArrays")
     end
 end
 
-if GROUP == "CUDA"
+if GROUP in ("CPU", "CUDA")
     @testset "Callbacks" begin
         # Causes dynamic function invocation
         @time @safetestset "GPU Kernelized Non Stiff ODE ContinuousCallback" begin
@@ -183,6 +222,11 @@ if GROUP == "CUDA"
         @time @safetestset "GPU Kernelized Stiff ODE ContinuousCallback" begin
             include("gpu_kernel_de/stiff_ode/gpu_ode_continuous_callbacks.jl")
         end
+    end
+end
+
+if GROUP == "CUDA"
+    @testset "SDE" begin
         # device Random not implemented yet
         @time @safetestset "GPU Kernelized SDE Regression" begin
             include("gpu_kernel_de/gpu_sde_regression.jl")

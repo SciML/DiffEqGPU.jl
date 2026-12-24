@@ -1,6 +1,6 @@
 using DiffEqGPU, StaticArrays, Test
 using OrdinaryDiffEq: Tsit5
-using SciMLBase: EnsembleProblem, ODEProblem, remake, solve
+using SciMLBase: EnsembleProblem, ODEProblem, ReturnCode, remake, solve
 
 include("utils.jl")
 
@@ -100,6 +100,27 @@ end
     )
     @test size(sol.u[end]) == (1, 1)
     @test Array(sol.u[end])[1] ≈ exp(-3.0) atol = atol rtol = rtol
+end
+
+# the lower-level API takes any collection with integer indexing, like a tuple
+@testset "EnsembleGPUArray lower-level tuple of problems" begin
+    function unit_rate!(du, u, p, t)
+        for j in eachindex(du)
+            du[j] = 1.0
+        end
+        return nothing
+    end
+    probs = (
+        ODEProblem{true}(unit_rate!, [0.0, 1.0], (0.0, 1.0)),
+        ODEProblem{true}(unit_rate!, [2.0, 3.0], (0.0, 1.0)),
+    )
+    sol = DiffEqGPU.vectorized_map_solve(
+        probs, Tsit5(), EnsembleGPUArray(backend, 0.0), 1:2, true;
+        abstol = 1.0e-9, reltol = 1.0e-9, save_everystep = false
+    )
+    @test sol.retcode == ReturnCode.Success
+    @test sol.t[end] == 1.0
+    @test Array(sol.u[end]) ≈ [1.0 3.0; 2.0 4.0] atol = atol rtol = rtol
 end
 
 @testset "batch_solve_up rrule scalar p (vector pack)" begin

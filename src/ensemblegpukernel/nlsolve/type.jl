@@ -126,6 +126,60 @@ function NLSolver{tType}(
     )
 end
 
+@inline function _value_and_jacobian(
+        alg, f::F, u::SVector{N, T}, p, t
+    ) where {F, N, T <: Union{Float16, Float32, Float64}}
+    if SciMLBase.has_jac(f)
+        return f(u, p, t), f.jac(u, p, t)
+    elseif alg_autodiff(alg)
+        tag = ForwardDiff.Tag{F, T}
+        u_dual = SVector{N}(
+            ntuple(Val(N)) do i
+                partials = ForwardDiff.Partials(
+                    ntuple(j -> ifelse(j == i, one(T), zero(T)), Val(N))
+                )
+                @inbounds ForwardDiff.Dual{tag}(u[i], partials)
+            end
+        )
+        y_dual = @inline f(u_dual, p, t)
+        fu = SVector{N, T}(ntuple(i -> @inbounds(ForwardDiff.value(y_dual[i])), Val(N)))
+        J = SMatrix{N, N, T}(
+            ntuple(Val(N * N)) do idx
+                j = (idx - 1) ÷ N + 1
+                i = (idx - 1) % N + 1
+                @inbounds ForwardDiff.partials(y_dual[i], j)
+            end
+        )
+        return fu, J
+    else
+        fu = f(u, p, t)
+        return fu, finite_diff_jac(x -> f(x, p, t), f.jac_prototype, u, fu)
+    end
+end
+
+@inline function _value_and_jacobian(alg, f, u, p, t)
+    fu = f(u, p, t)
+    J = if SciMLBase.has_jac(f)
+        f.jac(u, p, t)
+    elseif alg_autodiff(alg)
+        ForwardDiff.jacobian(x -> f(x, p, t), u)
+    else
+        finite_diff_jac(x -> f(x, p, t), f.jac_prototype, u, fu)
+    end
+    return fu, J
+end
+
+@inline function _eval_tgrad(alg, f, u, p, t, fu)
+    return if SciMLBase.has_tgrad(f)
+        f.tgrad(u, p, t)
+    elseif alg_autodiff(alg)
+        ForwardDiff.derivative(τ -> f(u, p, τ), t)
+    else
+        dt_fd = sqrt(eps(eltype(t)))
+        (f(u, p, t + dt_fd) - fu) * inv(dt_fd)
+    end
+end
+
 @inline function build_J_W(alg, f, γ, dt)
     J(u, p, t) =
     if SciMLBase.has_jac(f)
