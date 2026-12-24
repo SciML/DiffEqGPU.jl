@@ -172,6 +172,12 @@ if GROUP in ("CPU", "CUDA")
     @time @safetestset "SoA vectorized_solve and vectorized_asolve" begin
         include("gpu_kernel_de/soa_vectorized_api.jl")
     end
+    @time @safetestset "Kernel solve of a single trajectory" begin
+        include("gpu_kernel_de/single_trajectory.jl")
+    end
+    @time @safetestset "saveat from the problem and the keyword" begin
+        include("gpu_kernel_de/saveat_sources.jl")
+    end
     @time @safetestset "saveat in a step shortened by a tstop" begin
         include("gpu_kernel_de/saveat_tstops.jl")
     end

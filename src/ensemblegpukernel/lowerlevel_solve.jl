@@ -56,6 +56,21 @@ ts, us = DiffEqGPU.vectorized_solve(
 function vectorized_solve end
 
 
+# `saveat = ()` is the SciML default for "no save points".
+@inline _normalize_saveat(::Tuple{}) = nothing
+@inline _normalize_saveat(saveat) = saveat
+@inline _problem_saveat(prob) = _normalize_saveat(get(prob.kwargs, :saveat, nothing))
+# The kernels save at the problem's own points when it has any, so the outputs must be
+# sized for those and not for the keyword.
+@inline function _resolve_saveat(prob, saveat)
+    stored = _problem_saveat(prob)
+    return stored === nothing ? _normalize_saveat(saveat) : stored
+end
+# `prob` only represents the batch: a `prob_func` may have given `probs` other save points,
+# which the ensemble solve passes as `saveat`.
+@inline _batch_saveat(prob, ::Tuple{}) = _problem_saveat(prob)
+@inline _batch_saveat(prob, saveat) = saveat
+
 function _kernel_transfer(backend, x::AbstractArray)
     dest = allocate(backend, eltype(x), size(x))
     copyto!(dest, x)
@@ -90,6 +105,7 @@ function vectorized_solve(
     )
     backend = get_backend(probs)
     backend = maybe_prefer_blocks(backend)
+    saveat = _batch_saveat(prob, saveat)
 
     prob = convert(ImmutableODEProblem, prob)
     dt = convert(eltype(prob.tspan), dt)
@@ -156,6 +172,7 @@ function vectorized_solve(
     )
     backend = get_backend(probs)
     backend = maybe_prefer_blocks(backend)
+    saveat = _batch_saveat(prob, saveat)
 
     dt = convert(eltype(prob.tspan), dt)
     saveat_converted = nothing
@@ -284,6 +301,7 @@ function vectorized_asolve(
 
     backend = get_backend(probs)
     backend = maybe_prefer_blocks(backend)
+    saveat = _batch_saveat(prob, saveat)
 
     # Get the time type from the problem
     Tt = eltype(prob.tspan)
@@ -495,6 +513,7 @@ function vectorized_solve(
     )
     backend, n = _validate_soa_inputs(prob, u0s, ps)
     backend = maybe_prefer_blocks(backend)
+    saveat = _resolve_saveat(prob, saveat)
 
     prob = convert(ImmutableODEProblem, prob)
     dt = convert(eltype(prob.tspan), dt)
@@ -585,6 +604,7 @@ function vectorized_asolve(
     )
     backend, n = _validate_soa_inputs(prob, u0s, ps)
     backend = maybe_prefer_blocks(backend)
+    saveat = _resolve_saveat(prob, saveat)
 
     Tt = eltype(prob.tspan)
     if saveat !== nothing

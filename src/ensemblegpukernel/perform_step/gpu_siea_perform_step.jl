@@ -57,7 +57,7 @@ end
     # get the input/output arrays for this thread
     ts = @inbounds view(_ts, :, i)
     us = @inbounds view(_us, :, i)
-    _saveat = get(prob.kwargs, :saveat, nothing)
+    _saveat = _problem_saveat(prob)
     saveat = _saveat === nothing ? saveat : _saveat
     f = prob.f
     g = prob.g
