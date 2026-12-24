@@ -357,8 +357,11 @@ end
 
     _W = @inbounds @view(W[:, :, i])
     @views @inbounds jac(_W, u[:, i], p, t_phys)
+    @inbounds for i in eachindex(_W)
+        _W[i] = _W[i] * (tspan[2] - tspan[1])
+    end
     @inbounds for i in 1:len
-        _W[i, i] = -inv(gamma) + _W[i, i] * (tspan[2] - tspan[1])
+        _W[i, i] = -inv(gamma) + _W[i, i]
     end
 end
 
