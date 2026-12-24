@@ -123,7 +123,8 @@ function generate_problem(
         u0,
         p,
         jac_prototype,
-        colorvec
+        colorvec,
+        pivots
     )
     _f = let f = column_rhs(prob.f, prob), kernel = column_kernel(f, prob)
         function (du, u, p, t)
@@ -148,7 +149,7 @@ function generate_problem(
                     ndrange = size(u, 2),
                     workgroupsize = wgs
                 )
-                return lufact!(version, W)
+                return pivoted_lufact!(version, W, pivots)
             end
         end
         _Wfact!_t = let jac = prob.f.jac,
@@ -162,7 +163,7 @@ function generate_problem(
                     ndrange = size(u, 2),
                     workgroupsize = wgs
                 )
-                return lufact!(version, W)
+                return pivoted_lufact!(version, W, pivots)
             end
         end
     else
@@ -202,7 +203,7 @@ function generate_problem(
     )
 end
 
-function generate_problem(prob::SDEProblem, u0, p, jac_prototype, colorvec)
+function generate_problem(prob::SDEProblem, u0, p, jac_prototype, colorvec, pivots)
     if prob.noise_rate_prototype !== nothing
         error("Incompatible problem detected. EnsembleGPUArray currently requires `prob.noise_rate_prototype === nothing`, i.e. only diagonal noise is currently supported. Track https://github.com/SciML/DiffEqGPU.jl/issues/331 for more information.")
     end
@@ -243,7 +244,7 @@ function generate_problem(prob::SDEProblem, u0, p, jac_prototype, colorvec)
                     ndrange = size(u, 2),
                     workgroupsize = wgs
                 )
-                return lufact!(version, W)
+                return pivoted_lufact!(version, W, pivots)
             end
         end
         _Wfact!_t = let jac = prob.f.jac,
@@ -257,7 +258,7 @@ function generate_problem(prob::SDEProblem, u0, p, jac_prototype, colorvec)
                     ndrange = size(u, 2),
                     workgroupsize = wgs
                 )
-                return lufact!(version, W)
+                return pivoted_lufact!(version, W, pivots)
             end
         end
     else

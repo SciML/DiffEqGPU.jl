@@ -576,9 +576,10 @@ function batch_solve_up(ensembleprob, probs, alg, ensemblealg, I, u0, p; kwargs.
         colorvec = nothing
     end
 
-    _alg = ensemble_array_alg(alg, probs[1].f, len)
+    pivots = LUPivots(jac_prototype)
+    _alg = ensemble_array_alg(alg, probs[1].f, len, pivots)
     _callback = generate_callback(probs[1], length(I), ensemblealg; kwargs...)
-    prob = generate_problem(probs[1], u0, p, jac_prototype, colorvec)
+    prob = generate_problem(probs[1], u0, p, jac_prototype, colorvec, pivots)
 
     sol = solve(
         prob, _alg; kwargs..., callback = _callback, merge_callbacks = false,
@@ -674,9 +675,10 @@ function ChainRulesCore.rrule(
         colorvec = nothing
     end
 
-    _alg = ensemble_array_alg(alg, probs[1].f, len)
+    pivots = LUPivots(jac_prototype)
+    _alg = ensemble_array_alg(alg, probs[1].f, len, pivots)
     _callback = generate_callback(probs[1], length(I), ensemblealg)
-    prob = generate_problem(probs[1], u0, pdual, jac_prototype, colorvec)
+    prob = generate_problem(probs[1], u0, pdual, jac_prototype, colorvec, pivots)
 
     sol = solve(
         prob, _alg; kwargs..., callback = _callback, merge_callbacks = false,
