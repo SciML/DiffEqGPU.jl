@@ -639,6 +639,8 @@ function _batch_param_cotangent(::AbstractVector, adj)
     end
 end
 
+is_zero_cotangent(Δ) = Δ isa Union{Nothing, ChainRulesCore.AbstractZero}
+
 struct DiffEqGPUAdjTag end
 
 function ChainRulesCore.rrule(
@@ -675,7 +677,12 @@ function ChainRulesCore.rrule(
     end
 
     _alg = ensemble_array_alg(alg, probs[1].f, len)
-    _callback = generate_callback(probs[1], length(I), ensemblealg)
+    _callback = generate_callback(probs[1], length(I), ensemblealg; kwargs...)
+    # An event time depends on the parameters of its own trajectory, but the partials of the
+    # shared time would count as derivatives with respect to every trajectory's parameters.
+    if length(probs) > 1 && _callback !== nothing && !isempty(_callback.continuous_callbacks)
+        throw(ArgumentError("reverse-mode gradients of array ensembles don't support continuous callbacks in batches of more than one trajectory; use `batch_size = 1`"))
+    end
     prob = generate_problem(probs[1], u0, pdual, jac_prototype, colorvec)
 
     sol = solve(
@@ -691,7 +698,7 @@ function ChainRulesCore.rrule(
 
     function batch_solve_up_adjoint(Δ)
         dus = extract_dus(us)
-        _Δ = Δ[2]
+        _Δ = is_zero_cotangent(Δ[2]) ? [zero.(u) for u in solus] : Δ[2]
         adj = map(eachindex(dus)) do j
             sum(eachindex(dus[j])) do i
                 J = dus[j][i]
@@ -703,9 +710,18 @@ function ChainRulesCore.rrule(
                 J'v
             end
         end
+        # Event times depend on the parameters, and then there is only one trajectory.
+        Δt = is_zero_cotangent(Δ[1]) ? nothing : ChainRulesCore.unthunk(Δ[1].t)
+        if eltype(sol.t) <: ForwardDiff.Dual && !is_zero_cotangent(Δt)
+            adj[1] += sum(δ * collect(ForwardDiff.partials(t)) for (δ, t) in zip(Δt, sol.t))
+        end
         return (ntuple(_ -> NoTangent(), 7)..., _batch_param_cotangent(p, adj))
     end
-    return (sol, solus), batch_solve_up_adjoint
+    # Times after a continuous event carry partials too.
+    primal = SciMLBase.build_solution(
+        sol.prob, sol.alg, ForwardDiff.value.(sol.t), sol.u; sol.stats, sol.retcode
+    )
+    return (primal, solus), batch_solve_up_adjoint
 end
 
 function solve_batch(

@@ -115,6 +115,9 @@ if GROUP in SUPPORTS_DOUBLE_PRECISION
     @time @safetestset "EnsembleGPUArray scalar batch parameters" begin
         include("ensemblegpuarray_scalar_batch.jl")
     end
+    @time @safetestset "EnsembleGPUArray callbacks" begin
+        include("ensemblegpuarray_callbacks.jl")
+    end
     @time @safetestset "Reduction" begin
         include("reduction.jl")
     end
@@ -150,6 +153,9 @@ if GROUP == "CPU"
     end
     @time @safetestset "EnsembleGPUArray scalar batch parameters" begin
         include("ensemblegpuarray_scalar_batch.jl")
+    end
+    @time @safetestset "EnsembleGPUArray callbacks" begin
+        include("ensemblegpuarray_callbacks.jl")
     end
     @time @safetestset "EnsembleGPUArray DynamicalODEFunction" begin
         include("ensemblegpuarray_dynamical.jl")

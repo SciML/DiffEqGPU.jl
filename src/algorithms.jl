@@ -106,6 +106,9 @@ This introduces the following limitations on its usage:
     dynamical, `v` and `u` must be vectors of the same lengths in every trajectory, and
     the mass matrix must be the identity. For a `SecondOrderODEProblem`, `v` and `u` must
     also have the same length. Other batches throw an `ArgumentError`.
+  - Callbacks can be set on the problem or passed to `solve`, which merges both unless
+    `merge_callbacks = false`. Every trajectory of a batch uses the callbacks of its first
+    trajectory. Reverse-mode gradients with a `ContinuousCallback` need `batch_size = 1`.
 
 !!! warn
 
