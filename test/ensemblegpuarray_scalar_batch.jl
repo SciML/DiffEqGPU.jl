@@ -1,4 +1,4 @@
-using DiffEqGPU, StaticArrays, Test
+using DiffEqGPU, ForwardDiff, StaticArrays, Test
 using OrdinaryDiffEq: Tsit5
 using SciMLBase: EnsembleProblem, ODEProblem, ReturnCode, remake, solve
 
@@ -177,4 +177,42 @@ end
     @test grad isa AbstractMatrix
     @test size(grad) == (2, 2)
     @test grad ≈ fill(exp(-3.0), 2, 2) atol = 1.0e-7 rtol = 1.0e-7
+end
+
+@testset "batch_solve_up rrule with several states and parameters" begin
+    function f(du, u, p, t)
+        du[1] = -p[1] * u[1] + p[2] * u[2]
+        du[2] = p[3] * u[1] - p[1] * u[2]
+        return nothing
+    end
+    u0 = [1.0, 0.5]
+    prob = ODEProblem(f, u0, (0.0, 1.0), zeros(3))
+    p = [1.0 0.5 0.7; 0.3 0.2 0.9; 0.4 1.1 0.6]
+    options = (; abstol = 1.0e-10, reltol = 1.0e-10, saveat = [0.5, 1.0], save_start = false)
+    (_, us), pb = DiffEqGPU.ChainRulesCore.rrule(
+        DiffEqGPU.batch_solve_up, EnsembleProblem(prob; safetycopy = false),
+        [remake(prob; p = p[:, j]) for j in 1:3], Tsit5(), EnsembleGPUArray(backend, 0.0),
+        1:3, repeat(u0, 1, 3), p; options...
+    )
+    function single_solves(p)
+        return map(1:3) do j
+            solve(remake(prob; u0 = eltype(p).(u0), p = p[:, j]), Tsit5(); options...).u
+        end
+    end
+    @test all(us[j] ≈ single_solves(p)[j] for j in 1:3)
+
+    zero_cotangent = DiffEqGPU.ChainRulesCore.ZeroTangent()
+    for (loss, cotangent) in (
+            # The first state at both times
+            (us -> sum(u -> sum(first, u), us), [[[1.0, 0.0] for _ in 1:2] for _ in 1:3]),
+            # Both states at both times
+            (us -> sum(u -> sum(x -> sum(abs2, x), u), us), [[2x for x in u] for u in us]),
+            # The final state only
+            (us -> sum(u -> sum(last(u)), us), [Any[zero_cotangent, ones(2)] for _ in 1:3]),
+            # The second trajectory only
+            (us -> sum(us[2][1]), Any[zero_cotangent, Any[ones(2), zero_cotangent], zero_cotangent]),
+        )
+        gradient = last(pb((nothing, cotangent)))
+        @test gradient ≈ ForwardDiff.gradient(p -> loss(single_solves(p)), p) atol = 1.0e-7
+    end
 end
