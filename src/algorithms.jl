@@ -109,6 +109,8 @@ This introduces the following limitations on its usage:
   - Callbacks can be set on the problem or passed to `solve`, which merges both unless
     `merge_callbacks = false`. Every trajectory of a batch uses the callbacks of its first
     trajectory. Reverse-mode gradients with a `ContinuousCallback` need `batch_size = 1`.
+    A `ContinuousCallback` with `affect! = nothing` or `affect_neg! = nothing` still stops
+    the shared step, and saves with `save_positions`, at crossings in that direction.
 
 !!! warn
 

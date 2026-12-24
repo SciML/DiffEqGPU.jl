@@ -67,6 +67,20 @@ end
     @test all(trajectory.u[end][1] == 2.0f0 for trajectory in sol.u)
 end
 
+# u = a sin(t) rises and then falls through 0.5, except for a = 0.4, which stays below.
+wave(du, u, p, t) = (du[1] = p[1] * cos(t); nothing)
+const amplitudes = (1.0, 0.8, 0.6, 0.4)
+const wave_prob = ODEProblem(wave, [0.0], (0.0, 3.0), (1.0,))
+wave_func(prob, ctx) = remake(prob; p = (amplitudes[ctx.sim_id],))
+
+@testset "one-sided callback, $(nameof(typeof(ensemblealg)))" for ensemblealg in ensemblealgs
+    for affects in ((add(0.2), nothing), (nothing, add(-0.2)))
+        callback = ContinuousCallback(level(0.5), affects...; save_positions = (false, false))
+        prob = remake(wave_prob; callback)
+        @test final_error(prob, wave_func, ensemblealg, 4) < 1.0e-6
+    end
+end
+
 @testset "different time steps, $(nameof(typeof(ensemblealg)))" for ensemblealg in ensemblealgs
     dts = (1 / 8, 1 / 16, 1 / 8, 1 / 16)
     dt_func(prob, ctx) = remake(prob; p = (ks[ctx.sim_id],), dt = dts[ctx.sim_id])

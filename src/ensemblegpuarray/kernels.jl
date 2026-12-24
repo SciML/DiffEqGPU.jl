@@ -191,15 +191,19 @@ end
     )
 end
 
+# `affect!` or `affect_neg!` is `nothing` when crossings in that direction have no effect.
+@inline apply_affect!(affect!, integrator) = affect!(integrator)
+@inline apply_affect!(::Nothing, integrator) = nothing
+
 @muladd @kernel function continuous_affect!_kernel(
         affect!, affect_neg!, simultaneous_events, u, t, p
     )
     i = @index(Global, Linear)
     @inbounds event_direction = simultaneous_events[i]
     if event_direction == Int8(1)
-        @views @inbounds affect!(FakeIntegrator(u[:, i], t, ensemble_param(p, i)))
+        @views @inbounds apply_affect!(affect!, FakeIntegrator(u[:, i], t, ensemble_param(p, i)))
     elseif event_direction == Int8(-1)
-        @views @inbounds affect_neg!(FakeIntegrator(u[:, i], t, ensemble_param(p, i)))
+        @views @inbounds apply_affect!(affect_neg!, FakeIntegrator(u[:, i], t, ensemble_param(p, i)))
     end
 end
 
