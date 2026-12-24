@@ -21,7 +21,8 @@ function SciMLBase.__solve(
         kwargs
     end
     adaptive = something(adaptive, true)
-    if trajectories == 1
+    # The kernel solvers run only as kernels, so `EnsembleSerial` cannot take them.
+    if trajectories == 1 && !(alg isa Union{GPUODEAlgorithm, GPUSDEAlgorithm})
         return SciMLBase.__solve(
             ensembleprob, alg, EnsembleSerial(); trajectories = 1,
             seed, rng, rng_func, cpu_kwargs...
