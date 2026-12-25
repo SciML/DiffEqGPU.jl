@@ -1,5 +1,5 @@
 using DiffEqGPU, OrdinaryDiffEq, StaticArrays, LinearAlgebra
-using OrdinaryDiffEqRosenbrock: Rodas4
+using OrdinaryDiffEqRosenbrock: Rodas3, Rodas4, Rodas42
 @info "Callbacks"
 
 include("../../utils.jl")
@@ -24,7 +24,7 @@ prob_func = (prob, ctx) -> remake(prob, p = prob.p)
 monteprob = EnsembleProblem(prob, safetycopy = false)
 
 algs = [GPURosenbrock23(), GPURodas3(), GPURodas4(), GPURodas42()]
-diffeq_algs = [Rosenbrock23(), Rodas4()]
+diffeq_algs = [Rosenbrock23(), Rodas3(), Rodas4(), Rodas42()]
 
 for (alg, diffeq_alg) in zip(algs, diffeq_algs)
     @info typeof(alg)
