@@ -131,6 +131,34 @@ A `GPURosenbrock23` algorithm selector.
 struct GPURosenbrock23{AD} <: GPUODEImplicitAlgorithm{AD} end
 
 """
+    GPURodas3(; autodiff = Val{true}())
+
+Third-order Rosenbrock method specialized for stiff `EnsembleGPUKernel` ODE solves.
+
+# Keyword Arguments
+
+  - `autodiff`: whether automatic differentiation is used for derivative generation.
+    This accepts either a `Bool` or `Val{Bool}`; pass `false` or `Val{false}()` when
+    providing the required derivatives manually.
+
+```julia
+solve(ensemble_prob, GPURodas3(), EnsembleGPUKernel(backend); trajectories = 10_000)
+```
+
+# Returns
+
+A `GPURodas3` algorithm selector.
+
+# Throws
+
+`solve` throws when the problem does not provide GPU-compatible derivative information.
+It also throws when a mass matrix with algebraic equations (zero rows) is combined with
+`saveat`, `tstops` or continuous callbacks, because `GPURodas3` has no dense output for
+them. Use `GPURodas4`, `GPURodas42` or `GPURodas5P` for those problems.
+"""
+struct GPURodas3{AD} <: GPUODEImplicitAlgorithm{AD} end
+
+"""
     GPURodas4(; autodiff = Val{true}())
 
 Fourth-order Rosenbrock method specialized for stiff `EnsembleGPUKernel` ODE solves.
@@ -154,6 +182,31 @@ A `GPURodas4` algorithm selector.
 `solve` throws when the problem does not provide GPU-compatible derivative information.
 """
 struct GPURodas4{AD} <: GPUODEImplicitAlgorithm{AD} end
+
+"""
+    GPURodas42(; autodiff = Val{true}())
+
+Fourth-order Rosenbrock method specialized for stiff `EnsembleGPUKernel` ODE solves.
+
+# Keyword Arguments
+
+  - `autodiff`: whether automatic differentiation is used for derivative generation.
+    This accepts either a `Bool` or `Val{Bool}`; pass `false` or `Val{false}()` when
+    providing the required derivatives manually.
+
+```julia
+solve(ensemble_prob, GPURodas42(), EnsembleGPUKernel(backend); trajectories = 10_000)
+```
+
+# Returns
+
+A `GPURodas42` algorithm selector.
+
+# Throws
+
+`solve` throws when the problem does not provide GPU-compatible derivative information.
+"""
+struct GPURodas42{AD} <: GPUODEImplicitAlgorithm{AD} end
 
 """
     GPURodas5P(; autodiff = Val{true}())
@@ -230,7 +283,7 @@ A `GPUKvaerno5` algorithm selector.
 """
 struct GPUKvaerno5{AD} <: GPUODEImplicitAlgorithm{AD} end
 
-for Alg in [:GPURosenbrock23, :GPURodas4, :GPURodas5P, :GPUKvaerno3, :GPUKvaerno5]
+for Alg in [:GPURosenbrock23, :GPURodas3, :GPURodas4, :GPURodas42, :GPURodas5P, :GPUKvaerno3, :GPUKvaerno5]
     @eval begin
         function $Alg(; autodiff = Val{true}())
             return $Alg{_unwrap_val(autodiff)}()

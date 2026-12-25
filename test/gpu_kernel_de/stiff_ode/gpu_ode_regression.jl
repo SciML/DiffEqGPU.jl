@@ -28,7 +28,7 @@ end
 large_u0 = @SVector rand(Float32, 15)
 large_prob = ODEProblem(f_large, large_u0, (0.0f0, 10.0f0))
 
-algs = (GPURosenbrock23(), GPURodas4(), GPURodas5P(), GPUKvaerno3(), GPUKvaerno5())
+algs = (GPURosenbrock23(), GPURodas3(), GPURodas4(), GPURodas42(), GPURodas5P(), GPUKvaerno3(), GPUKvaerno5())
 for alg in algs
     prob_func = (prob, ctx) -> remake(prob; p)
     monteprob = EnsembleProblem(prob; prob_func, safetycopy = false)

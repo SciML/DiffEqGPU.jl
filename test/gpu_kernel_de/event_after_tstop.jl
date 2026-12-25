@@ -19,7 +19,7 @@ cb = CallbackSet(
 
 @testset "DiscreteCallback at a tstop runs once before an event" begin
     algs = (
-        GPUTsit5(), GPUVern7(), GPUVern9(), GPURosenbrock23(), GPURodas4(), GPURodas5P(),
+        GPUTsit5(), GPUVern7(), GPUVern9(), GPURosenbrock23(), GPURodas3(), GPURodas4(), GPURodas42(), GPURodas5P(),
         GPUKvaerno3(), GPUKvaerno5(),
     )
     @testset "$(nameof(typeof(alg))), $T, adaptive = $adaptive" for alg in algs,
