@@ -17,22 +17,18 @@ function generate_callback(callback::ContinuousCallback, I, ensemblealg)
         return nothing
     end
 
-    affect! = function (integrator, event_idx)
+    affect! = function (integrator, simultaneous_events::AbstractVector)
         version = get_backend(integrator.u)
         wgs = workgroupsize(version, size(integrator.u, 2))
-        return continuous_affect!_kernel(version)(
-            _affect!, event_idx, integrator.u,
-            integrator.t, integrator.p;
-            ndrange = size(integrator.u, 2),
-            workgroupsize = wgs
+        # DiffEqBase passes a `@view` of its host mask buffer. GPU backends only have a
+        # memcpy path for `Array` sources, so materialize the view to avoid scalar indexing.
+        host_events = convert(Vector{eltype(simultaneous_events)}, simultaneous_events)
+        simultaneous_events_device = similar(
+            integrator.u, eltype(host_events), length(host_events)
         )
-    end
-
-    affect_neg! = function (integrator, event_idx)
-        version = get_backend(integrator.u)
-        wgs = workgroupsize(version, size(integrator.u, 2))
+        copyto!(simultaneous_events_device, host_events)
         return continuous_affect!_kernel(version)(
-            _affect_neg!, event_idx, integrator.u,
+            _affect!, _affect_neg!, simultaneous_events_device, integrator.u,
             integrator.t, integrator.p;
             ndrange = size(integrator.u, 2),
             workgroupsize = wgs
@@ -40,7 +36,7 @@ function generate_callback(callback::ContinuousCallback, I, ensemblealg)
     end
 
     return VectorContinuousCallback(
-        condition, affect!, affect_neg!, I,
+        condition, affect!, I,
         save_positions = callback.save_positions
     )
 end

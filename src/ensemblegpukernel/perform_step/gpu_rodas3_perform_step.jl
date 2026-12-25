@@ -1,4 +1,41 @@
-@inline function step!(integ::GPURodas3I{false, S, T}, ts, us) where {T, S}
+# Algebraic equations are the zero rows of the mass matrix.
+@inline _has_algebraic_rows(::LinearAlgebra.UniformScaling) = false
+@inline function _has_algebraic_rows(mm::StaticMatrix{N, N}) where {N}
+    return any(ntuple(i -> all(iszero, ntuple(j -> @inbounds(mm[i, j]), Val(N))), Val(N)))
+end
+
+@inline _mass_matrix_of(f) = hasproperty(f, :mass_matrix) ? f.mass_matrix : I
+
+# Endpoint derivatives `M⁻¹ f` for the Hermite dense output. They do not exist for
+# algebraic equations, which `_check_dense_output_support` keeps from using them.
+@inline _mass_matrix_slope(mm::LinearAlgebra.UniformScaling, F) = mm.λ == true ? F : F / mm.λ
+@inline function _mass_matrix_slope(mm::StaticMatrix, F)
+    _has_algebraic_rows(mm) && return F
+    return solve_factored(factorize_W(mm), F)
+end
+
+@inline function _requests_dense_output(saveat, tstops, callback)
+    saveat !== nothing && !isempty(saveat) && return true
+    tstops !== nothing && !isempty(tstops) && return true
+    return callback !== nothing && hasproperty(callback, :continuous_callbacks) &&
+        !isempty(callback.continuous_callbacks)
+end
+
+# `GPURodas3` has no dense output that is consistent with algebraic equations.
+@inline function _check_dense_output_support(::GPURodas3, f, saveat, tstops, callback)
+    if _has_algebraic_rows(_mass_matrix_of(f)) &&
+            _requests_dense_output(saveat, tstops, callback)
+        throw(
+            ArgumentError(
+                "GPURodas3 has no dense output for problems with algebraic equations; " *
+                    "use GPURodas4, GPURodas42 or GPURodas5P with saveat, tstops or continuous callbacks."
+            )
+        )
+    end
+    return nothing
+end
+
+@muladd @inline function step!(integ::GPURodas3I{false, S, T}, ts, us) where {T, S}
     dt = integ.dt
     t = integ.t
     p = integ.p
@@ -9,7 +46,6 @@
         γ, c2, c3, d1, d2, d3, d4 = integ.tab
 
     integ.tprev = t
-    saved_in_cb = false
     if integ.tstops !== nothing && integ.tstops_idx <= length(integ.tstops) &&
             (integ.tstops[integ.tstops_idx] - integ.t - integ.dt - 100 * eps(T) < 0)
         integ.t = integ.tstops[integ.tstops_idx]
@@ -18,176 +54,166 @@
     else
         integ.t += dt
     end
+    integ.dtstep = dt
+    integ.u_modified = false
 
-    Jf, _ = build_J_W(integ.alg, f, γ, dt)
-    J = Jf(uprev, p, t)
+    du0, J = _value_and_jacobian(integ.alg, f, uprev, p, t)
+    dT = _eval_tgrad(integ.alg, f, uprev, p, t, du0)
 
-    Tgrad = build_tgrad(integ.alg, f)
-    dT = Tgrad(uprev, p, t)
-
-    dtC21 = C21 / dt
-    dtC31 = C31 / dt
-    dtC32 = C32 / dt
-    dtC41 = C41 / dt
-    dtC42 = C42 / dt
-    dtC43 = C43 / dt
-
-    dtd1 = dt * d1
-    dtd2 = dt * d2
-    dtd3 = dt * d3
-    dtd4 = dt * d4
-    dtgamma = dt * γ
-
+    inv_dt = inv(dt)
     mass_matrix = f.mass_matrix
-    W = J - mass_matrix * inv(dtgamma)
-    du0 = f(uprev, p, t)
+    W_fact = factorize_W(J - mass_matrix * (inv_dt * inv(γ)))
 
-    linsolve_tmp = du0 + dtd1 * dT
-    k1 = linear_solve(W, -linsolve_tmp)
+    # Step 1
+    k1 = solve_factored(W_fact, -(du0 + (dt * d1) * dT))
     u = uprev + a21 * k1
     du = f(u, p, t + c2 * dt)
 
-    linsolve_tmp = du + dtd2 * dT + mass_matrix * (dtC21 * k1)
-    k2 = linear_solve(W, -linsolve_tmp)
+    # Step 2
+    k2 = solve_factored(W_fact, -(du + (dt * d2) * dT + inv_dt * _mul_mm(mass_matrix, C21 * k1)))
     u = uprev + a31 * k1 + a32 * k2
     du = f(u, p, t + c3 * dt)
 
-    linsolve_tmp = du + dtd3 * dT + mass_matrix * (dtC31 * k1 + dtC32 * k2)
-    k3 = linear_solve(W, -linsolve_tmp)
+    # Step 3
+    k3 = solve_factored(
+        W_fact, -(du + (dt * d3) * dT + inv_dt * _mul_mm(mass_matrix, C31 * k1 + C32 * k2))
+    )
     u = uprev + a41 * k1 + a42 * k2 + a43 * k3
     du = f(u, p, t + dt)
 
-    linsolve_tmp = du + dtd4 * dT + mass_matrix * (dtC41 * k1 + dtC42 * k2 + dtC43 * k3)
-    k4 = linear_solve(W, -linsolve_tmp)
+    # Step 4
+    k4 = solve_factored(
+        W_fact,
+        -(du + (dt * d4) * dT + inv_dt * _mul_mm(mass_matrix, C41 * k1 + C42 * k2 + C43 * k3)),
+    )
     integ.u = u + k4
 
-    @inbounds begin
-        integ.k1 = du0
-        integ.k2 = f(integ.u, p, t + dt)
+    @inbounds begin # Necessary for interpolation
+        integ.k1 = _mass_matrix_slope(mass_matrix, du0)
+        integ.k2 = _mass_matrix_slope(mass_matrix, f(integ.u, p, t + dt))
     end
 
     _, saved_in_cb = handle_callbacks!(integ, ts, us)
-
     return saved_in_cb
 end
 
-@inline function step!(integ::GPUARodas3I{false, S, T}, ts, us) where {T, S}
+#############################Adaptive Version#####################################
+
+@muladd @inline function step!(integ::GPUARodas3I{false, S, T}, ts, us) where {T, S}
     beta1, beta2, qmax, qmin, gamma, qoldinit,
-        _ = build_adaptive_controller_cache(
-        integ.alg,
-        T
-    )
+        _ = build_adaptive_controller_cache(integ.alg, T)
 
     dt = integ.dtnew
     t = integ.t
     p = integ.p
     tf = integ.tf
-
     f = integ.f
     integ.uprev = integ.u
     uprev = integ.u
-
-    qold = integ.qold
     abstol = integ.abstol
     reltol = integ.reltol
+    mass_matrix = f.mass_matrix
+    integ.u_modified = false
 
     @unpack a21, a31, a32, a41, a42, a43, C21, C31, C32, C41, C42, C43,
         γ, c2, c3, d1, d2, d3, d4 = integ.tab
 
-    Jf, _ = build_J_W(integ.alg, f, γ, dt)
-    J = Jf(uprev, p, t)
+    # `uprev`, `p`, and `t` are invariant across rejected steps.
+    du0, J = _value_and_jacobian(integ.alg, f, uprev, p, t)
+    dT = _eval_tgrad(integ.alg, f, uprev, p, t, du0)
 
-    Tgrad = build_tgrad(integ.alg, f)
-    dT = Tgrad(uprev, p, t)
+    inv_γ = inv(γ)
+    dtmin = T(1.0e-14)
+    use_fast_pi = _use_fast_stiff_pi(S, T)
+    log2_qold2 = use_fast_pi ? 2.0f0 * _gpu_log2_f32(integ.qold) : 0.0f0
+    qold = integ.qold
 
-    EEst = convert(T, Inf)
+    while true
+        if dt < dtmin
+            integ.retcode = DiffEqBase.ReturnCode.DtLessThanMin
+            return false
+        end
 
-    while EEst > convert(T, 1.0)
-        dt < convert(T, 1.0f-14) && error("dt<dtmin")
+        inv_dt = inv(dt)
+        W_fact = factorize_W(J - mass_matrix * (inv_dt * inv_γ))
 
-        dtC21 = C21 / dt
-        dtC31 = C31 / dt
-        dtC32 = C32 / dt
-        dtC41 = C41 / dt
-        dtC42 = C42 / dt
-        dtC43 = C43 / dt
-
-        dtd1 = dt * d1
-        dtd2 = dt * d2
-        dtd3 = dt * d3
-        dtd4 = dt * d4
-        dtgamma = dt * γ
-
-        mass_matrix = f.mass_matrix
-        W = J - mass_matrix * inv(dtgamma)
-        du0 = f(uprev, p, t)
-
-        linsolve_tmp = du0 + dtd1 * dT
-        k1 = linear_solve(W, -linsolve_tmp)
+        # Step 1
+        k1 = solve_factored(W_fact, -(du0 + (dt * d1) * dT))
         u = uprev + a21 * k1
         du = f(u, p, t + c2 * dt)
 
-        linsolve_tmp = du + dtd2 * dT + mass_matrix * (dtC21 * k1)
-        k2 = linear_solve(W, -linsolve_tmp)
+        # Step 2
+        k2 = solve_factored(
+            W_fact, -(du + (dt * d2) * dT + inv_dt * _mul_mm(mass_matrix, C21 * k1))
+        )
         u = uprev + a31 * k1 + a32 * k2
         du = f(u, p, t + c3 * dt)
 
-        linsolve_tmp = du + dtd3 * dT + mass_matrix * (dtC31 * k1 + dtC32 * k2)
-        k3 = linear_solve(W, -linsolve_tmp)
+        # Step 3
+        k3 = solve_factored(
+            W_fact,
+            -(du + (dt * d3) * dT + inv_dt * _mul_mm(mass_matrix, C31 * k1 + C32 * k2)),
+        )
         u = uprev + a41 * k1 + a42 * k2 + a43 * k3
         du = f(u, p, t + dt)
 
-        linsolve_tmp = du + dtd4 * dT + mass_matrix * (dtC41 * k1 + dtC42 * k2 + dtC43 * k3)
-        k4 = linear_solve(W, -linsolve_tmp)
+        # Step 4
+        k4 = solve_factored(
+            W_fact,
+            -(
+                du + (dt * d4) * dT +
+                    inv_dt * _mul_mm(mass_matrix, C41 * k1 + C42 * k2 + C43 * k3)
+            ),
+        )
         u = u + k4
 
-        tmp = (2 * k1 + k3) ./ (abstol .+ max.(abs.(uprev), abs.(u)) * reltol)
-        EEst = DiffEqBase.ODE_DEFAULT_NORM(tmp, t)
-
-        if iszero(EEst)
-            q = inv(qmax)
+        if use_fast_pi
+            err2 = _gpu_stiff_err2(k4, uprev, u, abstol, reltol)
+            accepted, dtnew, next_log2_qold2 = _gpu_stiff_pi_control(
+                err2, dt, log2_qold2, beta1, beta2, qmax, qmin, gamma, qoldinit
+            )
+            if !accepted
+                dt = dtnew
+                continue
+            end
+            integ.qold = _gpu_exp2(T, 0.5f0 * next_log2_qold2)
         else
-            q11 = EEst^beta1
-            q = q11 / (qold^beta2)
+            tmp = k4 ./ (abstol .+ max.(abs.(uprev), abs.(u)) * reltol)
+            EEst = DiffEqBase.ODE_DEFAULT_NORM(tmp, t)
+            accepted, dtnew, next_qold = _stiff_pi_control_generic(
+                EEst, dt, qold, beta1, beta2, qmax, qmin, gamma, qoldinit
+            )
+            if !accepted
+                dt = dtnew
+                continue
+            end
+            integ.qold = next_qold
         end
 
-        if EEst > 1
-            dt = dt / min(inv(qmin), q11 / gamma)
-        else
-            q = max(inv(qmax), min(inv(qmin), q / gamma))
-            qold = max(EEst, qoldinit)
-            dtnew = dt / q
-            dtnew = min(abs(dtnew), abs(tf - t - dt))
-
-            @inbounds begin
-                integ.k1 = du0
-                integ.k2 = f(u, p, t + dt)
-            end
-
-            integ.dt = dt
-            integ.dtnew = dtnew
-            integ.qold = qold
-            integ.tprev = t
-            integ.u = u
-
-            if (tf - t - dt) < convert(T, 1.0f-14)
-                integ.t = tf
-            else
-                if integ.tstops !== nothing && integ.tstops_idx <= length(integ.tstops) &&
-                        integ.tstops[integ.tstops_idx] - integ.t - integ.dt -
-                        100 * eps(T) < 0
-                    integ.t = integ.tstops[integ.tstops_idx]
-                    integ.u = integ(integ.t)
-                    dt = integ.t - integ.tprev
-                    integ.tstops_idx += 1
-                else
-                    integ.t += dt
-                end
-            end
+        @inbounds begin # Necessary for interpolation
+            integ.k1 = _mass_matrix_slope(mass_matrix, du0)
+            integ.k2 = _mass_matrix_slope(mass_matrix, f(u, p, t + dt))
         end
+
+        integ.dt = dt
+        integ.tprev = t
+        integ.u = u
+
+        if _tstop_in_step(integ, tf, T)
+            integ.t = integ.tstops[integ.tstops_idx]
+            if abs(integ.t - (t + dt)) > eps(integ.t)
+                integ.u = integ(integ.t)
+            end
+            integ.tstops_idx += 1
+        elseif (tf - t - dt) < dtmin
+            integ.t = tf
+        else
+            integ.t += dt
+        end
+        integ.dtnew = min(abs(dtnew), abs(_next_stop(integ, tf) - integ.t))
+        break
     end
 
     _, saved_in_cb = handle_callbacks!(integ, ts, us)
-
     return saved_in_cb
 end

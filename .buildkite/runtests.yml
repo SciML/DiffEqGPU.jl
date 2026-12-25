@@ -21,8 +21,7 @@ steps:
           println("+++ :julia: Running tests")
           Pkg.test(; coverage=false)'
     agents:
-      queue: "juliagpu"
-      rocm: "*"
+      queue: "rocm"
     timeout_in_minutes: 120
     # Don't run Buildkite if the commit message includes the text [skip tests]
     if: build.message !~ /\[skip tests\]/
@@ -55,8 +54,7 @@ steps:
           println("+++ :julia: Running tests")
           Pkg.test(; coverage=false)'
     agents:
-      queue: "juliagpu"
-      intel: "*"
+      queue: "oneapi"
     timeout_in_minutes: 120
     # Don't run Buildkite if the commit message includes the text [skip tests]
     if: build.message !~ /\[skip tests\]/
@@ -83,9 +81,7 @@ steps:
           println("+++ :julia: Running tests")
           Pkg.test(; coverage=false)'
     agents:
-      queue: "juliaecosystem"
-      os: "macos"
-      arch: "aarch64"
+      queue: "metal"
     timeout_in_minutes: 120
     # Don't run Buildkite if the commit message includes the text [skip tests]
     if: build.message !~ /\[skip tests\]/

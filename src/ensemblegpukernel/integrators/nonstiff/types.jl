@@ -1,7 +1,7 @@
 ## Fixed TimeStep Integrator
 
 mutable struct GPUTsit5Integrator{IIP, S, T, ST, P, F, TS, CB, AlgType} <:
-    DiffEqBase.AbstractODEIntegrator{AlgType, IIP, S, T}
+    SciMLBase.AbstractODEIntegrator{AlgType, IIP, S, T}
     alg::AlgType
     f::F                  # eom
     uprev::S              # previous state
@@ -11,6 +11,7 @@ mutable struct GPUTsit5Integrator{IIP, S, T, ST, P, F, TS, CB, AlgType} <:
     t::T                  # current time
     t0::T                 # initial time, only for reinit
     dt::T                 # step size
+    dtstep::T             # size of the latest step, shorter than dt when it ends at a tstop
     tdir::T
     p::P                  # parameter container
     u_modified::Bool
@@ -39,8 +40,8 @@ end
 const GPUT5I = GPUTsit5Integrator
 
 @inline function (integrator::GPUTsit5Integrator)(t)
-    Θ = (t - integrator.tprev) / integrator.dt
-    return _ode_interpolant(Θ, integrator.dt, integrator.uprev, integrator)
+    Θ = (t - integrator.tprev) / integrator.dtstep
+    return _ode_interpolant(Θ, integrator.dtstep, integrator.uprev, integrator)
 end
 
 @inline function DiffEqBase.u_modified!(integrator::GPUTsit5Integrator, bool::Bool)
@@ -52,7 +53,7 @@ DiffEqBase.isinplace(::GPUT5I{IIP}) where {IIP} = IIP
 ## Adaptive TimeStep Integrator
 
 mutable struct GPUATsit5Integrator{IIP, S, T, ST, P, F, N, TOL, Q, TS, CB, AlgType} <:
-    DiffEqBase.AbstractODEIntegrator{AlgType, IIP, S, T}
+    SciMLBase.AbstractODEIntegrator{AlgType, IIP, S, T}
     alg::AlgType
     f::F                  # eom
     uprev::S              # previous state
@@ -108,7 +109,7 @@ end
 ## Vern7
 
 mutable struct GPUV7Integrator{IIP, S, T, ST, P, F, TS, CB, TabType, AlgType} <:
-    DiffEqBase.AbstractODEIntegrator{AlgType, IIP, S, T}
+    SciMLBase.AbstractODEIntegrator{AlgType, IIP, S, T}
     alg::AlgType
     f::F                  # eom
     uprev::S              # previous state
@@ -118,6 +119,7 @@ mutable struct GPUV7Integrator{IIP, S, T, ST, P, F, TS, CB, TabType, AlgType} <:
     t::T                  # current time
     t0::T                 # initial time, only for reinit
     dt::T                 # step size
+    dtstep::T             # size of the latest step, shorter than dt when it ends at a tstop
     tdir::T
     p::P                  # parameter container
     u_modified::Bool
@@ -147,12 +149,12 @@ end
 const GPUV7I = GPUV7Integrator
 
 @inline function (integrator::GPUV7I)(t)
-    Θ = (t - integrator.tprev) / integrator.dt
-    return _ode_interpolant(Θ, integrator.dt, integrator.uprev, integrator)
+    Θ = (t - integrator.tprev) / integrator.dtstep
+    return _ode_interpolant_outlined(Θ, integrator.dtstep, integrator.uprev, integrator)
 end
 
 mutable struct GPUAV7Integrator{IIP, S, T, ST, P, F, N, TOL, Q, TS, CB, TabType, AlgType} <:
-    DiffEqBase.AbstractODEIntegrator{AlgType, IIP, S, T}
+    SciMLBase.AbstractODEIntegrator{AlgType, IIP, S, T}
     alg::AlgType
     f::F                  # eom
     uprev::S              # previous state
@@ -199,13 +201,13 @@ const GPUAV7I = GPUAV7Integrator
 
 @inline function (integrator::GPUAV7I)(t)
     Θ = (t - integrator.tprev) / integrator.dt
-    return _ode_interpolant(Θ, integrator.dt, integrator.uprev, integrator)
+    return _ode_interpolant_outlined(Θ, integrator.dt, integrator.uprev, integrator)
 end
 
 ## Vern9
 
 mutable struct GPUV9Integrator{IIP, S, T, ST, P, F, TS, CB, TabType, AlgType} <:
-    DiffEqBase.AbstractODEIntegrator{AlgType, IIP, S, T}
+    SciMLBase.AbstractODEIntegrator{AlgType, IIP, S, T}
     alg::AlgType
     f::F                  # eom
     uprev::S              # previous state
@@ -215,6 +217,7 @@ mutable struct GPUV9Integrator{IIP, S, T, ST, P, F, TS, CB, TabType, AlgType} <:
     t::T                  # current time
     t0::T                 # initial time, only for reinit
     dt::T                 # step size
+    dtstep::T             # size of the latest step, shorter than dt when it ends at a tstop
     tdir::T
     p::P                  # parameter container
     u_modified::Bool
@@ -244,12 +247,12 @@ end
 const GPUV9I = GPUV9Integrator
 
 @inline function (integrator::GPUV9I)(t)
-    Θ = (t - integrator.tprev) / integrator.dt
-    return _ode_interpolant(Θ, integrator.dt, integrator.uprev, integrator)
+    Θ = (t - integrator.tprev) / integrator.dtstep
+    return _ode_interpolant_outlined(Θ, integrator.dtstep, integrator.uprev, integrator)
 end
 
 mutable struct GPUAV9Integrator{IIP, S, T, ST, P, F, N, TOL, Q, TS, CB, TabType, AlgType} <:
-    DiffEqBase.AbstractODEIntegrator{AlgType, IIP, S, T}
+    SciMLBase.AbstractODEIntegrator{AlgType, IIP, S, T}
     alg::AlgType
     f::F                  # eom
     uprev::S              # previous state
@@ -296,14 +299,14 @@ const GPUAV9I = GPUAV9Integrator
 
 @inline function (integrator::GPUAV9I)(t)
     Θ = (t - integrator.tprev) / integrator.dt
-    return _ode_interpolant(Θ, integrator.dt, integrator.uprev, integrator)
+    return _ode_interpolant_outlined(Θ, integrator.dt, integrator.uprev, integrator)
 end
 
 #######################################################################################
 # Initialization of Integrators
 #######################################################################################
 @inline function init(
-        alg::GPUTsit5, f::F, IIP::Bool, u0::S, t0::T, dt::T,
+        alg::Union{GPUTsit5, GPUTsit5IController}, f::F, IIP::Bool, u0::S, t0::T, dt::T,
         p::P, tstops::TS,
         callback::CB,
         save_everystep::Bool,
@@ -322,7 +325,7 @@ end
     return integ = GPUT5I{IIP, S, T, ST, P, F, TS, CB, typeof(alg)}(
         alg, f, copy(u0), copy(u0),
         copy(u0), t0, t0, t0,
-        dt,
+        dt, dt,
         sign(dt), p, true, tstops, 1,
         callback,
         save_everystep, saveat, 1, 1,
@@ -338,7 +341,7 @@ end
 end
 
 @inline function init(
-        alg::GPUTsit5, f::F, IIP::Bool, u0::S, t0::T, tf::T, dt::T,
+        alg::Union{GPUTsit5, GPUTsit5IController}, f::F, IIP::Bool, u0::S, t0::T, tf::T, dt::T,
         p::P,
         abstol::TOL, reltol::TOL,
         internalnorm::N, tstops::TS,
@@ -422,7 +425,7 @@ end
         alg, f, copy(u0),
         copy(u0),
         copy(u0),
-        t0, t0, t0, dt,
+        t0, t0, t0, dt, dt,
         sign(dt), p, true,
         tstops, 1,
         callback,
@@ -533,7 +536,7 @@ end
         alg, f, copy(u0),
         copy(u0),
         copy(u0),
-        t0, t0, t0, dt,
+        t0, t0, t0, dt, dt,
         sign(dt), p, true,
         tstops, 1,
         callback,

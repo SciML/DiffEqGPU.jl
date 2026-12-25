@@ -3,6 +3,7 @@ function alg_order(alg::Union{GPUODEAlgorithm, GPUSDEAlgorithm})
 end
 
 alg_order(alg::GPUTsit5) = 5
+alg_order(alg::GPUTsit5IController) = 5
 alg_order(alg::GPUVern7) = 7
 alg_order(alg::GPUVern9) = 9
 alg_order(alg::GPURosenbrock23) = 2
@@ -16,16 +17,41 @@ alg_order(alg::GPUKvaerno5) = 5
 alg_order(alg::GPUEM) = 1
 alg_order(alg::GPUSIEA) = 2
 
-function finite_diff_jac(f, jac_prototype, x)
-    dx = sqrt(eps(DiffEqBase.RecursiveArrayTools.recursive_bottom_eltype(x)))
-    jac = MMatrix{size(x, 1), size(x, 1), eltype(x)}(1I)
-    for i in eachindex(x)
-        x_dx = convert(MArray, x)
-        x_dx[i] = x_dx[i] + dx
-        x_dx = convert(SArray, x_dx)
-        jac[:, i] .= (f(x_dx) - f(x)) / dx
+@inline function finite_diff_jac(
+        f::F, jac_prototype, x::SVector{N, T}, fx = f(x)
+    ) where {F, N, T}
+    dx = sqrt(eps(RecursiveArrayTools.recursive_bottom_eltype(x)))
+    inv_dx = inv(dx)
+    cols = ntuple(Val(N)) do j
+        @inbounds x_dx = _sv_setindex(x, x[j] + dx, j)
+        (f(x_dx) - fx) * inv_dx
     end
-    return convert(SMatrix, jac)
+    return SMatrix{N, N}(
+        ntuple(Val(N * N)) do idx
+            j = (idx - 1) ÷ N + 1
+            i = (idx - 1) % N + 1
+            @inbounds cols[j][i]
+        end
+    )
+end
+
+@inline function finite_diff_jac(
+        f::F, jac_prototype, x::SArray, fx = f(x)
+    ) where {F}
+    N = length(x)
+    dx = sqrt(eps(RecursiveArrayTools.recursive_bottom_eltype(x)))
+    inv_dx = inv(dx)
+    cols = ntuple(Val(N)) do j
+        @inbounds x_dx = StaticArrays.setindex(x, x[j] + dx, j)
+        (f(x_dx) - fx) * inv_dx
+    end
+    return SMatrix{N, N}(
+        ntuple(Val(N * N)) do idx
+            j = (idx - 1) ÷ N + 1
+            i = (idx - 1) % N + 1
+            @inbounds cols[j][i]
+        end
+    )
 end
 
 function alg_autodiff(alg::GPUODEAlgorithm)

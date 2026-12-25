@@ -10,11 +10,11 @@ end
 function model(θ, ensemblealg)
     prob = ODEProblem(modelf, [θ[1]], (0.0, 1.0), [θ[2], θ[3]])
 
-    function prob_func(prob, i, repeat)
-        return remake(prob, u0 = 0.5 .+ i / 100 .* prob.u0)
+    function prob_func(prob, ctx)
+        return remake(prob, u0 = 0.5 .+ ctx.sim_id / 100 .* prob.u0)
     end
 
-    ensemble_prob = EnsembleProblem(prob, prob_func = prob_func)
+    ensemble_prob = EnsembleProblem(prob; prob_func)
     return solve(
         ensemble_prob, Tsit5(), ensemblealg, saveat = 0.1,
         trajectories = 10
@@ -39,4 +39,4 @@ adtype = Optimization.AutoZygote()
 optf = Optimization.OptimizationFunction((x, p) -> loss_gpu(x), adtype)
 optprob = Optimization.OptimizationProblem(optf, θ)
 
-res_gpu = Optimization.solve(optprob, opt; callback = callback, maxiters = 100)
+res_gpu = Optimization.solve(optprob, opt; callback, maxiters = 100)

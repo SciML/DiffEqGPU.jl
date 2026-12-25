@@ -1,7 +1,7 @@
 # Default: Hermite Interpolation
 @inline @muladd function _ode_interpolant(
         Θ, dt, y₀,
-        integ::DiffEqBase.AbstractODEIntegrator{
+        integ::SciMLBase.AbstractODEIntegrator{
             AlgType,
             IIP, S, T,
         }
@@ -25,26 +25,13 @@ end
 # where wᵢ is the RK step weight. This guarantees exact endpoints in floating point:
 # at Θ=0 the Θ factor gives zero, at Θ=1 the (Θ-1) factor kills the correction.
 # The qᵢ coefficients are obtained by synthetic division of (bᵢ(Θ)/Θ - wᵢ) by (Θ-1).
-@inline function _vern7_qΘs(integ::T, Θ) where {T <: Union{GPUV7I, GPUAV7I}}
-    @unpack r011, r012, r013, r014, r015, r016, r017, r042, r043, r044, r045, r046, r047,
+@inline @muladd function _vern7_qΘs(tab, Θ)
+    @unpack r042, r043, r044, r045, r046, r047,
         r052, r053, r054, r055, r056, r057, r062, r063, r064, r065, r066, r067, r072, r073,
         r074, r075, r076, r077, r082, r083, r084, r085, r086, r087, r092, r093, r094, r095,
         r096, r097, r112, r113, r114, r115, r116, r117, r122, r123, r124, r125, r126, r127,
         r132, r133, r134, r135, r136, r137, r142, r143, r144, r145, r146, r147, r152, r153,
-        r154, r155, r156, r157, r162, r163, r164, r165, r166, r167 = integ.tab.interp
-
-    @unpack b1, b4, b5, b6, b7, b8, b9 = integ.tab
-
-    # Stage 1: p(Θ) = (r011-b1) + r012*Θ + ... + r017*Θ⁶, then q = p/(Θ-1)
-    # Synthetic division (reverse cumulative sum): s5=r017, s4=r016+s5, ..., s0=r012+s1
-    # Then q0 = (r011-b1) is absorbed as remainder ≈ 0; actual q0 = r012 + s1_chain
-    s15 = r017
-    s14 = r016 + s15
-    s13 = r015 + s14
-    s12 = r014 + s13
-    s11 = r013 + s12
-    s10 = r012 + s11
-    q1Θ = @evalpoly(Θ, s10, s11, s12, s13, s14, s15)
+        r154, r155, r156, r157, r162, r163, r164, r165, r166, r167 = tab.interp
 
     # Stages 4-9: p(Θ) = -wᵢ + ri2*Θ + ri3*Θ² + ... + ri7*Θ⁶, then q = p/(Θ-1)
     s45 = r047; s44 = r046 + s45; s43 = r045 + s44; s42 = r044 + s43; s41 = r043 + s42
@@ -86,20 +73,35 @@ end
     s165 = r167; s164 = r166 + s165; s163 = r165 + s164; s162 = r164 + s163; s161 = r163 + s162
     q16Θ = @evalpoly(Θ, r162 + s161, s161, s162, s163, s164, s165)
 
-    return q1Θ, q4Θ, q5Θ, q6Θ, q7Θ, q8Θ, q9Θ, q11Θ, q12Θ, q13Θ, q14Θ, q15Θ, q16Θ
+    return q4Θ, q5Θ, q6Θ, q7Θ, q8Θ, q9Θ, q11Θ, q12Θ, q13Θ, q14Θ, q15Θ, q16Θ
+end
+
+# Pass only the fields used by the interpolant across the out-of-line call. Passing the
+# mutable integrator can make it escape and allocate on the device heap.
+@inline function _vern_interpolation_data(integ)
+    return (;
+        integ.tab, integ.uprev, integ.f, integ.tprev, integ.p,
+        integ.k1, integ.k2, integ.k3, integ.k4, integ.k5,
+        integ.k6, integ.k7, integ.k8, integ.k9,
+    )
+end
+
+@inline function _ode_interpolant(Θ, dt, y₀, integ::Union{GPUV7I, GPUAV7I})
+    return _vern7_interpolant(Θ, dt, y₀, integ)
+end
+
+# Callback interpolation can reuse the compiled interpolant. Keep the saved-time path
+# through _ode_interpolant inlined so Enzyme can differentiate it.
+@inline function _ode_interpolant_outlined(Θ, dt, y₀, integ::Union{GPUV7I, GPUAV7I})
+    data = _vern_interpolation_data(integ)
+    return @noinline _vern7_interpolant(Θ, dt, y₀, data)
 end
 
 # Vern7 interpolant with (1-Θ)-factored form for exact floating-point endpoints.
 # u(Θ) = y₀ + Θ*step_sum + Θ*(Θ-1)*dt*Σ qᵢ(Θ)*kᵢ
 # where step_sum = dt*(b1*k1 + b4*k4 + ... + b9*k9) is recomputed from tableau weights.
-@inline @muladd function _ode_interpolant(
-        Θ, dt, y₀,
-        integ::T
-    ) where {
-        T <:
-        Union{GPUV7I, GPUAV7I},
-    }
-    q1Θ, q4Θ, q5Θ, q6Θ, q7Θ, q8Θ, q9Θ, q11Θ, q12Θ, q13Θ, q14Θ, q15Θ, q16Θ = _vern7_qΘs(integ, Θ)
+@inline @muladd function _vern7_interpolant(Θ, dt, y₀, integ)
+    q4Θ, q5Θ, q6Θ, q7Θ, q8Θ, q9Θ, q11Θ, q12Θ, q13Θ, q14Θ, q15Θ, q16Θ = _vern7_qΘs(integ.tab, Θ)
 
     @unpack c11, a1101, a1104, a1105, a1106, a1107, a1108, a1109, c12, a1201, a1204,
         a1205, a1206, a1207, a1208, a1209, a1211, c13, a1301, a1304, a1305, a1306, a1307,
@@ -110,7 +112,7 @@ end
 
     @unpack b1, b4, b5, b6, b7, b8, b9 = integ.tab
 
-    @unpack k1, k2, k3, k4, k5, k6, k7, k8, k9, k10, uprev, f, tprev, p = integ
+    @unpack k1, k4, k5, k6, k7, k8, k9, uprev, f, tprev, p = integ
 
     k11 = f(
         uprev +
@@ -177,19 +179,19 @@ end
             b7 * integ.k7 + b8 * integ.k8 + b9 * integ.k9
     )
 
-    # Correction term: Σ qᵢ(Θ)*kᵢ for all 13 stages
+    # The correction weights sum to zero. Center each stage at k1 so constant derivatives
+    # contribute exactly zero to the correction, even when the polynomial weights round.
     correction = dt * (
-        integ.k1 * q1Θ
-            + integ.k4 * q4Θ + integ.k5 * q5Θ + integ.k6 * q6Θ + integ.k7 * q7Θ +
-            integ.k8 * q8Θ + integ.k9 * q9Θ
-            + k11 * q11Θ + k12 * q12Θ + k13 * q13Θ +
-            k14 * q14Θ + k15 * q15Θ + k16 * q16Θ
+        (k4 - k1) * q4Θ + (k5 - k1) * q5Θ + (k6 - k1) * q6Θ +
+            (k7 - k1) * q7Θ + (k8 - k1) * q8Θ + (k9 - k1) * q9Θ +
+            (k11 - k1) * q11Θ + (k12 - k1) * q12Θ + (k13 - k1) * q13Θ +
+            (k14 - k1) * q14Θ + (k15 - k1) * q15Θ + (k16 - k1) * q16Θ
     )
 
     return y₀ + Θ * step_sum + Θ * (Θ - 1) * correction
 end
 
-@inline function bΘs(integ::T, Θ) where {T <: Union{GPUV9I, GPUAV9I}}
+@inline @muladd function bΘs(tab, Θ)
     @unpack r011, r012, r013, r014, r015, r016, r017, r018, r019, r082, r083, r084, r085,
         r086, r087, r088, r089, r092, r093, r094, r095, r096, r097, r098, r099, r102, r103,
         r104, r105, r106, r107, r108, r109, r112, r113, r114, r115, r116, r117, r118, r119,
@@ -201,7 +203,7 @@ end
         r218, r219, r222, r223, r224, r225, r226, r227, r228, r229, r232, r233, r234, r235,
         r236, r237, r238, r239, r242, r243, r244, r245, r246, r247, r248, r249, r252, r253,
         r254, r255, r256, r257, r258, r259, r262, r263, r264, r265, r266,
-        r267, r268, r269 = integ.tab.interp
+        r267, r268, r269 = tab.interp
 
     b1Θ = @evalpoly(Θ, 0, r011, r012, r013, r014, r015, r016, r017, r018, r019)
     b8Θ = @evalpoly(Θ, 0, 0, r082, r083, r084, r085, r086, r087, r088, r089)
@@ -227,15 +229,18 @@ end
         b21Θ, b22Θ, b23Θ, b24Θ, b25Θ, b26Θ
 end
 
-@inline @muladd function _ode_interpolant(
-        Θ, dt, y₀,
-        integ::T
-    ) where {
-        T <:
-        Union{GPUV9I, GPUAV9I},
-    }
+@inline function _ode_interpolant(Θ, dt, y₀, integ::Union{GPUV9I, GPUAV9I})
+    return _vern9_interpolant(Θ, dt, y₀, integ)
+end
+
+@inline function _ode_interpolant_outlined(Θ, dt, y₀, integ::Union{GPUV9I, GPUAV9I})
+    data = _vern_interpolation_data(integ)
+    return @noinline _vern9_interpolant(Θ, dt, y₀, data)
+end
+
+@inline @muladd function _vern9_interpolant(Θ, dt, y₀, integ)
     b1Θ, b8Θ, b9Θ, b10Θ, b11Θ, b12Θ, b13Θ, b14Θ, b15Θ, b17Θ, b18Θ, b19Θ, b20Θ,
-        b21Θ, b22Θ, b23Θ, b24Θ, b25Θ, b26Θ = bΘs(integ, Θ)
+        b21Θ, b22Θ, b23Θ, b24Θ, b25Θ, b26Θ = bΘs(integ.tab, Θ)
 
     @unpack c17, a1701, a1708, a1709, a1710, a1711, a1712, a1713, a1714, a1715, c18, a1801,
         a1808, a1809, a1810, a1811, a1812, a1813, a1814, a1815, a1817, c19, a1901, a1908, a1909,
@@ -249,7 +254,7 @@ end
         a2514, a2515, a2517, a2518, a2519, a2520, a2521, c26, a2601, a2608, a2609, a2610,
         a2611, a2612, a2613, a2614, a2615, a2617, a2618, a2619, a2620, a2621 = integ.tab.extra
 
-    @unpack k1, k2, k3, k4, k5, k6, k7, k8, k9, k10, uprev, f, tprev, p = integ
+    @unpack k1, k2, k3, k4, k5, k6, k7, k8, k9, uprev, f, tprev, p = integ
 
     k11 = f(
         uprev +

@@ -1,7 +1,3 @@
-"""
-Wrapper for modifying parameters to contain additional data. Useful for simulating
-trajectories with different time span values.
-"""
 struct ParamWrapper{P, T}
     params::P
     data::T
@@ -14,8 +10,41 @@ function Adapt.adapt_structure(to, ps::ParamWrapper{P, T}) where {P, T}
     )
 end
 
+struct ODETimeGradient{F}
+    f::F
+end
+
+function Adapt.adapt_structure(to, gradient::ODETimeGradient)
+    return ODETimeGradient(Adapt.adapt(to, gradient.f))
+end
+
+@inline (g::ODETimeGradient)(du, u, p, t) = g.f(du, u, p, t)
+@inline (g::ODETimeGradient)(u, p, t) = g.f(u, p, t)
+
+@inline scale_affine_rate(f, value, duration) = value * duration
+# The time gradient of duration * f(u, p, t₀ + duration * τ) carries two factors of duration.
+@inline scale_affine_rate(::ODETimeGradient, value, duration) = (value * duration) * duration
+
+# Per-trajectory parameter argument for `EnsembleGPUArray` kernels.
+#
+# `pack_ordinary_parameters` distinguishes layouts: a 1-D `AbstractVector{<:Number}` is a
+# batch of scalars and yields `p[i]::Number`; an `nparam × ntraj` matrix (including
+# `ntraj = 1`) yields the column view `p[:, i]`. A bare `Number` covers a singleton
+# scalar left as a scalar. Non-numeric containers use `p[i]`.
+@inline ensemble_param(p::Number, ::Integer) = p
+@inline function ensemble_param(p::AbstractArray{<:Number}, i::Integer)
+    if ndims(p) == 1
+        return @inbounds p[i]
+    else
+        return @view p[:, i]
+    end
+end
+@inline ensemble_param(p::AbstractArray, i::Integer) = @inbounds p[i]
+
 # The reparameterization is adapted from:https://github.com/rtqichen/torchdiffeq/issues/122#issuecomment-738978844
-@kernel function gpu_kernel(
+# Map normalized time t∈[0,1] to each trajectory's physical tspan via a separate
+# local `t_phys`. Reassigning the kernel argument `t` leaks across CPU workgroup lanes.
+@muladd @kernel function gpu_kernel(
         f, du, @Const(u),
         @Const(params::AbstractArray{ParamWrapper{P, T}}),
         @Const(t)
@@ -23,52 +52,65 @@ end
     i = @index(Global, Linear)
     @inbounds p = params[i].params
     @inbounds tspan = params[i].data
-    # reparameterization t->(t_0, t_f) from t->(0, 1).
-    t = (tspan[2] - tspan[1]) * t + tspan[1]
-    @views @inbounds f(du[:, i], u[:, i], p, t)
+    duration = tspan[2] - tspan[1]
+    t_phys = duration * t + tspan[1]
+    @views @inbounds f(du[:, i], u[:, i], p, t_phys)
+    @inbounds for j in 1:size(du, 1)
+        du[j, i] = scale_affine_rate(f, du[j, i], duration)
+    end
+end
+
+@muladd @kernel function gpu_kernel_oop(
+        f, du, @Const(u),
+        @Const(params::AbstractArray{ParamWrapper{P, T}}),
+        @Const(t)
+    ) where {P, T}
+    i = @index(Global, Linear)
+    @inbounds p = params[i].params
+    @inbounds tspan = params[i].data
+    duration = tspan[2] - tspan[1]
+    t_phys = duration * t + tspan[1]
+    @views @inbounds x = f(u[:, i], p, t_phys)
+    @inbounds for j in 1:size(du, 1)
+        du[j, i] = scale_affine_rate(f, x[j], duration)
+    end
+end
+
+@muladd @kernel function gpu_kernel(f, du, @Const(u), @Const(p), @Const(t))
+    i = @index(Global, Linear)
+    @views @inbounds f(du[:, i], u[:, i], ensemble_param(p, i), t)
+end
+
+# `du` holds `[dv; dx]` in physical time, so both halves are scaled like in `gpu_kernel`.
+@muladd @kernel function dynamical_kernel(
+        f, du, u,
+        @Const(params::AbstractArray{ParamWrapper{P, T}}),
+        @Const(t)
+    ) where {P, T}
+    i = @index(Global, Linear)
+    @inbounds p = params[i].params
+    @inbounds tspan = params[i].data
+    t_phys = (tspan[2] - tspan[1]) * t + tspan[1]
+    @views @inbounds f(du[:, i], u[:, i], p, t_phys)
     @inbounds for j in 1:size(du, 1)
         du[j, i] = du[j, i] * (tspan[2] - tspan[1])
     end
 end
 
-@kernel function gpu_kernel_oop(
-        f, du, @Const(u),
-        @Const(params::AbstractArray{ParamWrapper{P, T}}),
-        @Const(t)
-    ) where {P, T}
+@muladd @kernel function dynamical_kernel(f, du, u, @Const(p), @Const(t))
     i = @index(Global, Linear)
-    @inbounds p = params[i].params
-    @inbounds tspan = params[i].data
-    # reparameterization
-    t = (tspan[2] - tspan[1]) * t + tspan[1]
-    @views @inbounds x = f(u[:, i], p, t)
-    @inbounds for j in 1:size(du, 1)
-        du[j, i] = x[j] * (tspan[2] - tspan[1])
-    end
+    @views @inbounds f(du[:, i], u[:, i], ensemble_param(p, i), t)
 end
 
-@kernel function gpu_kernel(f, du, @Const(u), @Const(p), @Const(t))
+@muladd @kernel function gpu_kernel_oop(f, du, @Const(u), @Const(p), @Const(t))
     i = @index(Global, Linear)
-    if eltype(p) <: Number
-        @views @inbounds f(du[:, i], u[:, i], p[:, i], t)
-    else
-        @views @inbounds f(du[:, i], u[:, i], p[i], t)
-    end
-end
-
-@kernel function gpu_kernel_oop(f, du, @Const(u), @Const(p), @Const(t))
-    i = @index(Global, Linear)
-    if eltype(p) <: Number
-        @views @inbounds x = f(u[:, i], p[:, i], t)
-    else
-        @views @inbounds x = f(u[:, i], p[i], t)
-    end
+    @views @inbounds x = f(u[:, i], ensemble_param(p, i), t)
     @inbounds for j in 1:size(du, 1)
         du[j, i] = x[j]
     end
 end
 
-@kernel function jac_kernel(
+@muladd @kernel function jac_kernel(
         f, J, @Const(u),
         @Const(params::AbstractArray{ParamWrapper{P, T}}),
         @Const(t)
@@ -79,16 +121,16 @@ end
     @inbounds tspan = params[i + 1].data
 
     # reparameterization
-    t = (tspan[2] - tspan[1]) * t + tspan[1]
+    t_phys = (tspan[2] - tspan[1]) * t + tspan[1]
 
-    @views @inbounds f(J[section, section], u[:, i + 1], p, t)
+    @views @inbounds f(J[section, section], u[:, i + 1], p, t_phys)
     @inbounds for j in section, k in section
 
         J[k, j] = J[k, j] * (tspan[2] - tspan[1])
     end
 end
 
-@kernel function jac_kernel_oop(
+@muladd @kernel function jac_kernel_oop(
         f, J, @Const(u),
         @Const(params::AbstractArray{ParamWrapper{P, T}}),
         @Const(t)
@@ -100,9 +142,9 @@ end
     @inbounds tspan = params[i + 1].data
 
     # reparameterization
-    t = (tspan[2] - tspan[1]) * t + tspan[1]
+    t_phys = (tspan[2] - tspan[1]) * t + tspan[1]
 
-    @views @inbounds x = f(u[:, i + 1], p, t)
+    @views @inbounds x = f(u[:, i + 1], p, t_phys)
 
     @inbounds for j in section, k in section
 
@@ -110,62 +152,111 @@ end
     end
 end
 
-@kernel function jac_kernel(f, J, @Const(u), @Const(p), @Const(t))
+@muladd @kernel function jac_kernel(f, J, @Const(u), @Const(p), @Const(t))
     i = @index(Global, Linear) - 1
     section = (1 + (i * size(u, 1))):((i + 1) * size(u, 1))
-    if eltype(p) <: Number
-        @views @inbounds f(J[section, section], u[:, i + 1], p[:, i + 1], t)
-    else
-        @views @inbounds f(J[section, section], u[:, i + 1], p[i + 1], t)
-    end
+    @views @inbounds f(J[section, section], u[:, i + 1], ensemble_param(p, i + 1), t)
 end
 
-@kernel function jac_kernel_oop(f, J, @Const(u), @Const(p), @Const(t))
+@muladd @kernel function jac_kernel_oop(f, J, @Const(u), @Const(p), @Const(t))
     i = @index(Global, Linear) - 1
     section = (1 + (i * size(u, 1))):((i + 1) * size(u, 1))
-    if eltype(p) <: Number
-        @views @inbounds x = f(u[:, i + 1], p[:, i + 1], t)
-    else
-        @views @inbounds x = f(u[:, i + 1], p[i + 1], t)
-    end
+    @views @inbounds x = f(u[:, i + 1], ensemble_param(p, i + 1), t)
     @inbounds for j in section, k in section
 
         J[k, j] = x[k, j]
     end
 end
 
-@kernel function discrete_condition_kernel(condition, cur, @Const(u), @Const(t), @Const(p))
+@muladd @kernel function discrete_condition_kernel(condition, cur, @Const(u), @Const(t), @Const(p))
     i = @index(Global, Linear)
-    @views @inbounds cur[i] = condition(u[:, i], t, FakeIntegrator(u[:, i], t, p[:, i]))
+    @views @inbounds cur[i] = condition(
+        u[:, i], t, FakeIntegrator(u[:, i], t, ensemble_param(p, i))
+    )
 end
 
-@kernel function discrete_affect!_kernel(affect!, cur, u, t, p)
+@muladd @kernel function discrete_affect!_kernel(affect!, cur, u, t, p)
     i = @index(Global, Linear)
-    @views @inbounds cur[i] && affect!(FakeIntegrator(u[:, i], t, p[:, i]))
+    @views @inbounds cur[i] &&
+        affect!(FakeIntegrator(u[:, i], t, ensemble_param(p, i)))
 end
 
-@kernel function continuous_condition_kernel(
+@muladd @kernel function continuous_condition_kernel(
         condition, out, @Const(u), @Const(t),
         @Const(p)
     )
     i = @index(Global, Linear)
-    @views @inbounds out[i] = condition(u[:, i], t, FakeIntegrator(u[:, i], t, p[:, i]))
+    @views @inbounds out[i] = condition(
+        u[:, i], t, FakeIntegrator(u[:, i], t, ensemble_param(p, i))
+    )
 end
 
-@kernel function continuous_affect!_kernel(affect!, event_idx, u, t, p)
-    for i in event_idx
-        @views @inbounds affect!(FakeIntegrator(u[:, i], t, p[:, i]))
+@muladd @kernel function continuous_affect!_kernel(
+        affect!, affect_neg!, simultaneous_events, u, t, p
+    )
+    i = @index(Global, Linear)
+    @inbounds event_direction = simultaneous_events[i]
+    if event_direction == Int8(1)
+        @views @inbounds affect!(FakeIntegrator(u[:, i], t, ensemble_param(p, i)))
+    elseif event_direction == Int8(-1)
+        @views @inbounds affect_neg!(FakeIntegrator(u[:, i], t, ensemble_param(p, i)))
     end
 end
 
+"""
+    maxthreads(backend)
+
+Return the maximum work-group size used by DiffEqGPU kernels on `backend`.
+
+This is a developer interface for backend extensions. A backend method must return a
+positive integer that is valid for the backend's kernel launch configuration.
+
+# Arguments
+
+  - `backend`: a KernelAbstractions backend supported by DiffEqGPU.
+
+# Returns
+
+The backend-specific maximum number of threads in a work group.
+
+# Examples
+
+```julia
+maxthreads(CPU())
+```
+"""
 maxthreads(::CPU) = 1024
+
+"""
+    maybe_prefer_blocks(backend)
+
+Return the backend configuration used for DiffEqGPU kernel launches.
+
+This is a developer interface for backend extensions. A backend method may return a
+configuration with block-oriented execution enabled when that is required for efficient
+or correct kernel execution.
+
+# Arguments
+
+  - `backend`: a KernelAbstractions backend supported by DiffEqGPU.
+
+# Returns
+
+The backend instance to pass to subsequent kernel allocation and launch operations.
+
+# Examples
+
+```julia
+maybe_prefer_blocks(CPU()) isa CPU
+```
+"""
 maybe_prefer_blocks(::CPU) = CPU()
 
 function workgroupsize(backend, n)
     return min(maxthreads(backend), n)
 end
 
-@kernel function W_kernel(
+@muladd @kernel function W_kernel(
         jac, W, @Const(u),
         @Const(params::AbstractArray{ParamWrapper{P, T}}), @Const(gamma),
         @Const(t)
@@ -178,9 +269,9 @@ end
     @inbounds tspan = params[i].data
 
     # reparameterization
-    t = (tspan[2] - tspan[1]) * t + tspan[1]
+    t_phys = (tspan[2] - tspan[1]) * t + tspan[1]
 
-    @views @inbounds jac(_W, u[:, i], p, t)
+    @views @inbounds jac(_W, u[:, i], p, t_phys)
 
     @inbounds for i in eachindex(_W)
         _W[i] = gamma * _W[i] * (tspan[2] - tspan[1])
@@ -191,11 +282,11 @@ end
     end
 end
 
-@kernel function W_kernel(jac, W, @Const(u), @Const(p), @Const(gamma), @Const(t))
+@muladd @kernel function W_kernel(jac, W, @Const(u), @Const(p), @Const(gamma), @Const(t))
     i = @index(Global, Linear)
     len = size(u, 1)
     _W = @inbounds @view(W[:, :, i])
-    @views @inbounds jac(_W, u[:, i], p[:, i], t)
+    @views @inbounds jac(_W, u[:, i], ensemble_param(p, i), t)
     @inbounds for i in eachindex(_W)
         _W[i] = gamma * _W[i]
     end
@@ -205,7 +296,7 @@ end
     end
 end
 
-@kernel function W_kernel_oop(
+@muladd @kernel function W_kernel_oop(
         jac, W, @Const(u),
         @Const(params::AbstractArray{ParamWrapper{P, T}}),
         @Const(gamma),
@@ -220,9 +311,9 @@ end
     _W = @inbounds @view(W[:, :, i])
 
     # reparameterization
-    t = (tspan[2] - tspan[1]) * t + tspan[1]
+    t_phys = (tspan[2] - tspan[1]) * t + tspan[1]
 
-    @views @inbounds x = jac(u[:, i], p, t)
+    @views @inbounds x = jac(u[:, i], p, t_phys)
     @inbounds for j in 1:length(_W)
         _W[j] = x[j] * (tspan[2] - tspan[1])
     end
@@ -235,11 +326,11 @@ end
     end
 end
 
-@kernel function W_kernel_oop(jac, W, @Const(u), @Const(p), @Const(gamma), @Const(t))
+@muladd @kernel function W_kernel_oop(jac, W, @Const(u), @Const(p), @Const(gamma), @Const(t))
     i = @index(Global, Linear)
     len = size(u, 1)
     _W = @inbounds @view(W[:, :, i])
-    @views @inbounds x = jac(u[:, i], p[:, i], t)
+    @views @inbounds x = jac(u[:, i], ensemble_param(p, i), t)
     @inbounds for j in 1:length(_W)
         _W[j] = x[j]
     end
@@ -252,7 +343,7 @@ end
     end
 end
 
-@kernel function Wt_kernel(
+@muladd @kernel function Wt_kernel(
         jac, W, @Const(u), @Const(params::AbstractArray{ParamWrapper{P, T}}),
         @Const(gamma), @Const(t)
     ) where {P, T}
@@ -262,16 +353,16 @@ end
     @inbounds tspan = params[i].data
 
     # reparameterization
-    t = (tspan[2] - tspan[1]) * t + tspan[1]
+    t_phys = (tspan[2] - tspan[1]) * t + tspan[1]
 
     _W = @inbounds @view(W[:, :, i])
-    @views @inbounds jac(_W, u[:, i], p, t)
+    @views @inbounds jac(_W, u[:, i], p, t_phys)
     @inbounds for i in 1:len
         _W[i, i] = -inv(gamma) + _W[i, i] * (tspan[2] - tspan[1])
     end
 end
 
-@kernel function Wt_kernel_oop(
+@muladd @kernel function Wt_kernel_oop(
         jac, W, @Const(u), @Const(params::AbstractArray{ParamWrapper{P, T}}),
         @Const(gamma), @Const(t)
     ) where {P, T}
@@ -282,10 +373,10 @@ end
     @inbounds tspan = params[i].data
 
     # reparameterization
-    t = (tspan[2] - tspan[1]) * t + tspan[1]
+    t_phys = (tspan[2] - tspan[1]) * t + tspan[1]
 
     _W = @inbounds @view(W[:, :, i])
-    @views @inbounds x = jac(u[:, i], p, t)
+    @views @inbounds x = jac(u[:, i], p, t_phys)
     @inbounds for j in 1:length(_W)
         _W[j] = x[j] * (tspan[2] - tspan[1])
     end
@@ -294,21 +385,21 @@ end
     end
 end
 
-@kernel function Wt_kernel(jac, W, @Const(u), @Const(p), @Const(gamma), @Const(t))
+@muladd @kernel function Wt_kernel(jac, W, @Const(u), @Const(p), @Const(gamma), @Const(t))
     i = @index(Global, Linear)
     len = size(u, 1)
     _W = @inbounds @view(W[:, :, i])
-    @views @inbounds jac(_W, u[:, i], p[:, i], t)
+    @views @inbounds jac(_W, u[:, i], ensemble_param(p, i), t)
     @inbounds for i in 1:len
         _W[i, i] = -inv(gamma) + _W[i, i]
     end
 end
 
-@kernel function Wt_kernel_oop(jac, W, @Const(u), @Const(p), @Const(gamma), @Const(t))
+@muladd @kernel function Wt_kernel_oop(jac, W, @Const(u), @Const(p), @Const(gamma), @Const(t))
     i = @index(Global, Linear)
     len = size(u, 1)
     _W = @inbounds @view(W[:, :, i])
-    @views @inbounds x = jac(u[:, i], p[:, i], t)
+    @views @inbounds x = jac(u[:, i], ensemble_param(p, i), t)
     @inbounds for j in 1:length(_W)
         _W[j] = x[j]
     end
@@ -317,32 +408,67 @@ end
     end
 end
 
-@kernel function gpu_kernel_tgrad(
+@muladd @kernel function gpu_kernel_tgrad(
         f::AbstractArray{T}, du, @Const(u), @Const(p),
         @Const(t)
     ) where {T}
     i = @index(Global, Linear)
     @inbounds f = f[i].tgrad
-    if eltype(p) <: Number
-        @views @inbounds f(du[:, i], u[:, i], p[:, i], t)
-    else
-        @views @inbounds f(du[:, i], u[:, i], p[i], t)
-    end
+    @views @inbounds f(du[:, i], u[:, i], ensemble_param(p, i), t)
 end
-@kernel function gpu_kernel_oop_tgrad(
+@muladd @kernel function gpu_kernel_oop_tgrad(
         f::AbstractArray{T}, du, @Const(u), @Const(p),
         @Const(t)
     ) where {T}
     i = @index(Global, Linear)
     @inbounds f = f[i].tgrad
-    if eltype(p) <: Number
-        @views @inbounds x = f(u[:, i], p[:, i], t)
-    else
-        @views @inbounds x = f(u[:, i], p[i], t)
-    end
+    @views @inbounds x = f(u[:, i], ensemble_param(p, i), t)
     @inbounds for j in 1:size(du, 1)
         du[j, i] = x[j]
     end
+end
+
+"""
+    lufact!(backend, W)
+
+Factorize each square matrix in a batched matrix array in place without pivoting.
+
+The generic KernelAbstractions implementation factorizes one matrix per work item.
+Backend extensions may provide specialized implementations. The factorization is consumed
+by `LinSolveGPUSplitFactorize`; each slice `W[:, :, i]` must be square and admit LU
+factorization without zero pivots.
+
+# Arguments
+
+  - `backend`: the execution backend.
+  - `W`: a three-dimensional array whose first two dimensions contain one matrix per batch
+    index.
+
+# Returns
+
+`nothing`; `W` is mutated in place.
+
+# Examples
+
+```julia
+W = reshape([2.0f0, 0.0f0, 0.0f0, 3.0f0], 2, 2, 1)
+lufact!(CPU(), W)
+```
+"""
+function lufact!(backend::KernelAbstractions.Backend, W)
+    nfacts = size(W, 3)
+    iszero(nfacts) && return nothing
+    lufact!_kernel(backend)(
+        W, size(W, 1); ndrange = nfacts,
+        workgroupsize = workgroupsize(backend, nfacts)
+    )
+    return nothing
+end
+
+@kernel function lufact!_kernel(W, @Const(len))
+    i = @index(Global, Linear)
+    _W = @inbounds @view(W[:, :, i])
+    generic_lufact!(_W, len)
 end
 
 function lufact!(::CPU, W)
@@ -362,7 +488,34 @@ end
 
 ### GPU Factorization
 """
-A parameter-parallel `SciMLLinearSolveAlgorithm`.
+    LinSolveGPUSplitFactorize()
+    LinSolveGPUSplitFactorize(len, nfacts)
+
+A parameter-parallel `SciMLLinearSolveAlgorithm` for applying pre-factorized
+per-trajectory linear systems on a KernelAbstractions backend.
+
+# Fields
+
+  - `len::Int`: the size of each factored linear system.
+  - `nfacts::Int`: the number of factorizations stored in the batched factorization array.
+
+# Arguments
+
+  - `len::Int`: the size of each factored linear system.
+  - `nfacts::Int`: the number of factorizations stored in the batched factorization array.
+
+Most users do not need to construct this directly; `EnsembleGPUArray` installs it for
+compatible stiff ensemble solves.
+
+# Returns
+
+A `LinSolveGPUSplitFactorize` selector configured for the supplied factorization layout.
+
+# Examples
+
+```julia
+linsolve = LinSolveGPUSplitFactorize(3, 256)
+```
 """
 struct LinSolveGPUSplitFactorize <: LinearSolve.SciMLLinearSolveAlgorithm
     len::Int
@@ -417,7 +570,7 @@ function (p::LinSolveGPUSplitFactorize)(::Type{Val{:init}}, f, u0_prototype)
     return LinSolveGPUSplitFactorize(size(u0_prototype)...)
 end
 
-@kernel function ldiv!_kernel(W, u, @Const(len), @Const(nfacts))
+@muladd @kernel function ldiv!_kernel(W, u, @Const(len), @Const(nfacts))
     i = @index(Global, Linear)
     section = (1 + ((i - 1) * len)):(i * len)
     _W = @inbounds @view(W[:, :, i])

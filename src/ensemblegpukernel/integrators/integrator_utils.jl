@@ -10,8 +10,147 @@ function build_adaptive_controller_cache(alg::A, ::Type{T}) where {A, T}
     return beta1, beta2, qmax, qmin, gamma, qoldinit, qold
 end
 
+function build_adaptive_controller_cache(::GPUTsit5IController, ::Type{T}) where {T}
+    return T(1 / 5), zero(T), T(5), T(1 / 5), T(9 / 10), T(1.0e-4), T(1.0e-4)
+end
+
+# Step-size controller power, through `fastpower` as in the OrdinaryDiffEq controllers.
+# `fastpower` evaluates in Float32, so zero, NaN, Inf and values outside the normal Float32
+# range use `^`, and a non-finite error estimate keeps producing a non-finite step size.
+@inline _controller_pow(x, y) = floatmin(Float32) <= x <= floatmax(Float32) ?
+    fastpower(x, y) : x^y
+
+# `qold^beta2` of the PI controller. The I controller has `beta2 = 0`, so the factor is
+# exactly one.
+@inline _qold_factor(alg, qold, beta2) = _controller_pow(qold, beta2)
+@inline _qold_factor(::GPUTsit5IController, qold, beta2) = one(qold)
+
+# Step-size controller power for the hot loop: clamps positive finite IEEE floats to the
+# normal Float32 range before calling `fastpower`, avoiding compiling a libdevice `pow`
+# fallback into the GPU kernel. Values outside `[floatmin(Float32), floatmax(Float32)]`
+# produce step-size ratios well outside `[inv(qmax), inv(qmin)]`, so the subsequent clamp
+# yields identical step sizes while preserving `0`, `Inf`, and `NaN` behavior.
+@inline function _step_controller_pow(x::T, y::T) where {T <: Union{Float16, Float32, Float64}}
+    if isfinite(x) && x > zero(T)
+        return fastpower(clamp(x, T(floatmin(Float32)), T(floatmax(Float32))), y)
+    end
+    if iszero(x)
+        return y < zero(T) ? T(Inf) : zero(T)
+    end
+    return isinf(x) && x > zero(T) && y < zero(T) ? zero(T) : x
+end
+@inline _step_controller_pow(x, y) = _controller_pow(x, y)
+
+@inline _step_qold_factor(alg, qold, beta2) = _step_controller_pow(qold, beta2)
+@inline _step_qold_factor(
+    ::GPUTsit5, qold::T, beta2::T
+) where {T <: Union{Float16, Float32, Float64}} = fastpower(qold, beta2)
+@inline _step_qold_factor(::GPUTsit5IController, qold, beta2) = one(qold)
+
+
+@inline function _gpu_max(a::T, b::T) where {T <: Union{Float32, Float64}}
+    return @fastmath max(a, b)
+end
+@inline function _gpu_min(a::T, b::T) where {T <: Union{Float32, Float64}}
+    return @fastmath min(a, b)
+end
+@inline function _gpu_err2(tmp::StaticArrays.SArray{<:Any, T}) where {T <: Union{Float32, Float64}}
+    return sum(abs2, tmp) * inv(T(length(tmp)))
+end
+@inline function _gpu_log2_f32(x::T) where {T <: Union{Float32, Float64}}
+    return @fastmath log2(Float32(clamp(x, T(floatmin(Float32)), T(floatmax(Float32)))))
+end
+@inline _gpu_exp2(::Type{T}, x::Float32) where {T <: Union{Float32, Float64}} = T(@fastmath exp2(x))
+
+@inline function _use_fast_stiff_pi(
+        ::Type{<:StaticArrays.SArray{<:Any, T}}, ::Type{T}
+    ) where {T <: Union{Float32, Float64}}
+    return true
+end
+@inline _use_fast_stiff_pi(::Type, ::Type) = false
+
+@inline function _gpu_stiff_err2(
+        err::S, uprev::S, u::S, abstol, reltol
+    ) where {T <: Union{Float32, Float64}, S <: StaticArrays.SArray{<:Any, T}}
+    tmp = err ./ (abstol .+ _gpu_max.(abs.(uprev), abs.(u)) .* reltol)
+    return _gpu_err2(tmp)
+end
+
+@inline function _gpu_stiff_pi_control(
+        err2::T, dt::T, log2_qold2::Float32,
+        beta1::T, beta2::T, qmax::T, qmin::T, gamma::T, qoldinit::T
+    ) where {T <: Union{Float32, Float64}}
+    if err2 > one(T)
+        if isinf(err2)
+            return false, dt * qmin, log2_qold2
+        end
+        log2_e2 = _gpu_log2_f32(err2)
+        return false, dt * _gpu_max(qmin, gamma * _gpu_exp2(T, Float32(-beta1 * 0.5) * log2_e2)), log2_qold2
+    end
+    log2_qoldinit2 = Float32(log2(Float32(qoldinit) * Float32(qoldinit)))
+    if isnan(err2)
+        return true, dt * err2, log2_qoldinit2
+    elseif iszero(err2)
+        return true, dt * min(qmax, gamma * qmax), log2_qoldinit2
+    else
+        log2_e2 = _gpu_log2_f32(err2)
+        expo = muladd(Float32(-beta1 * 0.5), log2_e2, Float32(beta2 * 0.5) * log2_qold2)
+        fac = _gpu_max(qmin, _gpu_min(qmax, gamma * _gpu_exp2(T, expo)))
+        return true, dt * fac, _gpu_max(log2_e2, log2_qoldinit2)
+    end
+end
+
+@inline function _stiff_pi_control_generic(
+        EEst, dt, qold, beta1, beta2, qmax, qmin, gamma, qoldinit
+    )
+    inv_q11 = _step_controller_pow(EEst, -beta1)
+    if EEst > 1
+        return false, dt * max(qmin, gamma * inv_q11), qold
+    end
+    if iszero(EEst)
+        fac = min(qmax, gamma * qmax)
+    else
+        fac = max(qmin, min(qmax, gamma * inv_q11 * _step_controller_pow(qold, beta2)))
+    end
+    return true, dt * fac, max(EEst, qoldinit)
+end
+
+# Whether a pending tstop before `tf` falls inside the step just accepted from `integ.t`.
+@inline function _tstop_in_step(integ, tf, ::Type{T}) where {T}
+    tstops = integ.tstops
+    (tstops === nothing || integ.tstops_idx > length(tstops)) && return false
+    stop = @inbounds tstops[integ.tstops_idx]
+    return stop < tf && stop - integ.t - integ.dt - T(100) * eps(T) < T(0)
+end
+
+# The next time the adaptive integrator has to land on exactly: the next pending
+# tstop after `integ.t` and before `tf`, otherwise `tf`.
+@inline function _next_stop(integ, tf)
+    tstops = integ.tstops
+    if tstops !== nothing && integ.tstops_idx <= length(tstops)
+        stop = @inbounds tstops[integ.tstops_idx]
+        integ.t < stop < tf && return stop
+    end
+    return tf
+end
+
+# A step that ends at a tstop marks it as reached. When a callback then moves `t` back to
+# before that tstop, make it pending again and keep the next adaptive step from passing it.
+@inline function _restore_tstop_after_t!(integ)
+    tstops = integ.tstops
+    (tstops === nothing || integ.tstops_idx == 1) && return nothing
+    stop = @inbounds tstops[integ.tstops_idx - 1]
+    if integ.t < stop
+        integ.tstops_idx -= 1
+        if hasfield(typeof(integ), :dtnew)
+            integ.dtnew = min(integ.dtnew, stop - integ.t)
+        end
+    end
+    return nothing
+end
+
 @inline function savevalues!(
-        integrator::DiffEqBase.AbstractODEIntegrator{
+        integrator::SciMLBase.AbstractODEIntegrator{
             AlgType,
             IIP,
             S,
@@ -28,29 +167,47 @@ end
     if saveat === nothing && save_everystep
         saved = true
         savedexactly = true
-        @inbounds us[integrator.step_idx] = integrator.u
-        @inbounds ts[integrator.step_idx] = integrator.t
+        # The rows are allocated from `dt` and `tstops`. Events and a last step past the end of
+        # the time span can take more steps than that.
+        if integrator.step_idx <= length(us)
+            @inbounds us[integrator.step_idx] = integrator.u
+            @inbounds ts[integrator.step_idx] = integrator.t
+        end
         integrator.step_idx += 1
     elseif saveat !== nothing
         saved = true
         savedexactly = true
-        while integrator.cur_t <= length(saveat) && saveat[integrator.cur_t] <= integrator.t
-            savet = saveat[integrator.cur_t]
-            Θ = (savet - integrator.tprev) / integrator.dt
-            @inbounds us[integrator.cur_t] = _ode_interpolant(
-                Θ, integrator.dt,
-                integrator.uprev, integrator
-            )
-            @inbounds ts[integrator.cur_t] = savet
-            integrator.cur_t += 1
-        end
+        _save_saveat_through!(integrator, ts, us, integrator.t)
     end
 
     return saved, savedexactly
 end
 
+# Size of the latest step, from `tprev` to its end before any callback moved `t`. The
+# adaptive integrators keep it in `dt`; the fixed-step ones keep the requested step size
+# there, which a step that ends at a tstop does not cover in full.
+@inline _step_dt(integrator) = hasfield(typeof(integrator), :dtstep) ?
+    integrator.dtstep : integrator.dt
+
+# Interpolate and store the pending `saveat` points up to and including `t`.
+@inline function _save_saveat_through!(integrator, ts, us, t)
+    saveat = integrator.saveat
+    dt = _step_dt(integrator)
+    while integrator.cur_t <= length(saveat) && saveat[integrator.cur_t] <= t
+        savet = saveat[integrator.cur_t]
+        Θ = (savet - integrator.tprev) / dt
+        @inbounds us[integrator.cur_t] = _ode_interpolant(
+            Θ, dt,
+            integrator.uprev, integrator
+        )
+        @inbounds ts[integrator.cur_t] = savet
+        integrator.cur_t += 1
+    end
+    return nothing
+end
+
 @inline function DiffEqBase.terminate!(
-        integrator::DiffEqBase.AbstractODEIntegrator{
+        integrator::SciMLBase.AbstractODEIntegrator{
             AlgType,
             IIP, S,
             T,
@@ -67,7 +224,7 @@ end
 end
 
 @inline function apply_discrete_callback!(
-        integrator::DiffEqBase.AbstractODEIntegrator{
+        integrator::SciMLBase.AbstractODEIntegrator{
             AlgType,
             IIP,
             S, T,
@@ -91,7 +248,7 @@ end
 end
 
 @inline function apply_discrete_callback!(
-        integrator::DiffEqBase.AbstractODEIntegrator{
+        integrator::SciMLBase.AbstractODEIntegrator{
             AlgType,
             IIP,
             S, T,
@@ -111,7 +268,7 @@ end
 end
 
 @inline function apply_discrete_callback!(
-        integrator::DiffEqBase.AbstractODEIntegrator{
+        integrator::SciMLBase.AbstractODEIntegrator{
             AlgType,
             IIP,
             S, T,
@@ -137,7 +294,7 @@ end
 end
 
 @inline function apply_discrete_callback!(
-        integrator::DiffEqBase.AbstractODEIntegrator{
+        integrator::SciMLBase.AbstractODEIntegrator{
             AlgType,
             IIP,
             S, T,
@@ -156,7 +313,7 @@ end
 end
 
 @inline function interpolate(
-        integrator::DiffEqBase.AbstractODEIntegrator{
+        integrator::SciMLBase.AbstractODEIntegrator{
             AlgType,
             IIP,
             S,
@@ -164,10 +321,11 @@ end
         },
         t
     ) where {AlgType <: GPUODEAlgorithm, IIP, S, T}
-    θ = (t - integrator.tprev) / integrator.dt
+    dt = _step_dt(integrator)
+    θ = (t - integrator.tprev) / dt
     b1θ, b2θ, b3θ, b4θ, b5θ, b6θ, b7θ = SimpleDiffEq.bθs(integrator.rs, θ)
     return integrator.uprev +
-        integrator.dt *
+        dt *
         (
         b1θ * integrator.k1 + b2θ * integrator.k2 + b3θ * integrator.k3 +
             b4θ * integrator.k4 + b5θ * integrator.k5 + b6θ * integrator.k6 +
@@ -176,7 +334,7 @@ end
 end
 
 @inline function _change_t_via_interpolation!(
-        integrator::DiffEqBase.AbstractODEIntegrator{
+        integrator::SciMLBase.AbstractODEIntegrator{
             AlgType,
             IIP,
             S,
@@ -205,7 +363,7 @@ end
     end
 end
 @inline function DiffEqBase.change_t_via_interpolation!(
-        integrator::DiffEqBase.AbstractODEIntegrator{
+        integrator::SciMLBase.AbstractODEIntegrator{
             AlgType,
             IIP,
             S,
@@ -227,7 +385,7 @@ end
 end
 
 @inline function apply_callback!(
-        integrator::DiffEqBase.AbstractODEIntegrator{
+        integrator::SciMLBase.AbstractODEIntegrator{
             AlgType, IIP,
             S, T,
         },
@@ -235,7 +393,19 @@ end
         cb_time, prev_sign, event_idx, ts,
         us
     ) where {AlgType <: GPUODEAlgorithm, IIP, S, T}
-    DiffEqBase.change_t_via_interpolation!(integrator, cb_time)
+    state_t, state = _event_state(integrator, callback, cb_time, prev_sign)
+    # An event at `tprev` itself would leave `t` where the previous step ended and run the
+    # discrete callbacks there a second time, so `t` moves on by one floating-point number.
+    # The state stays the one before the root: past it, another callback with the same
+    # condition would see the sign change again.
+    event_t = max(state_t, nextfloat(integrator.tprev))
+    # The Rodas and Hermite interpolants read the end-of-step state from `integrator.u`,
+    # which moving to the event overwrites, so `saveat` points are interpolated first.
+    integrator.saveat === nothing || _save_saveat_through!(integrator, ts, us, event_t)
+    DiffEqBase.change_t_via_interpolation!(integrator, state_t)
+    integrator.u = state
+    integrator.t = event_t
+    _restore_tstop_after_t!(integrator)
 
     # The new absolute-time callback handling can leave dtnew ≈ 0 when
     # the step controller clamped it at tf before the callback moved t back.
@@ -271,8 +441,18 @@ end
     return true, saved_in_cb
 end
 
+# Apply the callback at position `idx`. Recursion over the tuple keeps the call static when the
+# callbacks have different types.
+@inline function _apply_callback_at!(integrator, idx, callbacks::Tuple{Any}, args...)
+    return apply_callback!(integrator, callbacks[1], args...)
+end
+@inline function _apply_callback_at!(integrator, idx, callbacks::Tuple, args...)
+    return idx == 1 ? apply_callback!(integrator, callbacks[1], args...) :
+        _apply_callback_at!(integrator, idx - 1, Base.tail(callbacks), args...)
+end
+
 @inline function handle_callbacks!(
-        integrator::DiffEqBase.AbstractODEIntegrator{
+        integrator::SciMLBase.AbstractODEIntegrator{
             AlgType,
             IIP, S, T,
         },
@@ -288,22 +468,22 @@ end
     if !(continuous_callbacks isa Tuple{})
         event_occurred = false
 
+        # Inline the generated tuple method so the mutable integrator can stay off the device heap.
         time, upcrossing,
             event_occurred,
             event_idx,
             idx,
-            counter = DiffEqBase.find_first_continuous_callback(
+            counter = @inline DiffEqBase.find_first_continuous_callback(
             integrator,
-            continuous_callbacks...
+            continuous_callbacks
         )
 
         if event_occurred
             integrator.event_last_time = idx
             integrator.vector_event_last_time = event_idx
             continuous_modified,
-                saved_in_cb = apply_callback!(
-                integrator,
-                continuous_callbacks[1],
+                saved_in_cb = _apply_callback_at!(
+                integrator, idx, continuous_callbacks,
                 time, upcrossing,
                 event_idx, ts, us
             )
@@ -384,7 +564,7 @@ end
 end
 
 @inline function DiffEqBase.find_callback_time(
-        integrator::DiffEqBase.AbstractODEIntegrator{
+        integrator::SciMLBase.AbstractODEIntegrator{
             AlgType,
             IIP,
             S,
@@ -407,7 +587,7 @@ end
         # If there was a previous event, nudge tprev on the right
         # side of the root (if necessary) to avoid repeat detection
         if abs(bottom_condition - integrator.last_event_error) <= callback.abstol
-            bottom_t = integrator.tprev + integrator.dt * callback.repeat_nudge
+            bottom_t = integrator.tprev + _step_dt(integrator) * callback.repeat_nudge
             bottom_condition = DiffEqBase.get_condition(integrator, callback, bottom_t)
         end
     end
@@ -433,7 +613,8 @@ end
         callback_t = top_t
         residual = zero(bottom_condition)
     else
-        zero_func(abst, p = nothing) = DiffEqBase.get_condition(integrator, callback, abst)
+        # The root function captures the mutable integrator and must inline into the kernel.
+        @inline zero_func(abst) = DiffEqBase.get_condition(integrator, callback, abst)
         callback_t = gpu_find_root(zero_func, (bottom_t, top_t), callback.rootfind)
         residual = zero_func(callback_t)
     end
@@ -442,7 +623,7 @@ end
 end
 
 @inline function SciMLBase.get_tmp_cache(
-        integrator::DiffEqBase.AbstractODEIntegrator{
+        integrator::SciMLBase.AbstractODEIntegrator{
             AlgType,
             IIP,
             S, T,
@@ -457,8 +638,34 @@ end
     return nothing
 end
 
+@inline function _state_at(integrator, t)
+    return if t == integrator.t
+        integrator.u
+    elseif t == integrator.tprev
+        integrator.uprev
+    else
+        integrator(t)
+    end
+end
+
+# The time and state to apply an event at. `LeftRootFind` promises a state before the root, but
+# the interpolant evaluated here can round differently than inside root finding, depending on
+# where the compiler fuses multiply-adds. While the state is past the root, move back towards
+# `tprev` in steps that double from one floating-point number.
+@inline function _event_state(integrator, callback, t, prev_sign)
+    u = _state_at(integrator, t)
+    callback.rootfind == SciMLBase.LeftRootFind || return t, u
+    shift = eps(t)
+    while t > integrator.tprev && prev_sign * callback.condition(u, t, integrator) < 0
+        t = max(t - shift, integrator.tprev)
+        u = _state_at(integrator, t)
+        shift += shift
+    end
+    return t, u
+end
+
 @inline function DiffEqBase.get_condition(
-        integrator::DiffEqBase.AbstractODEIntegrator{
+        integrator::SciMLBase.AbstractODEIntegrator{
             AlgType,
             IIP,
             S, T,
@@ -468,12 +675,5 @@ end
     ) where {
         AlgType <: GPUODEAlgorithm, IIP, S, T,
     }
-    if abst == integrator.t
-        tmp = integrator.u
-    elseif abst == integrator.tprev
-        tmp = integrator.uprev
-    else
-        tmp = integrator(abst)
-    end
-    return callback.condition(tmp, abst, integrator)
+    return callback.condition(_state_at(integrator, abst), abst, integrator)
 end

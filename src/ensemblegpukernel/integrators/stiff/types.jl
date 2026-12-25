@@ -1,5 +1,5 @@
 mutable struct GPURosenbrock23Integrator{IIP, S, T, ST, P, F, TS, CB, AlgType} <:
-    DiffEqBase.AbstractODEIntegrator{AlgType, IIP, S, T}
+    SciMLBase.AbstractODEIntegrator{AlgType, IIP, S, T}
     alg::AlgType
     f::F                  # eom
     uprev::S              # previous state
@@ -9,6 +9,7 @@ mutable struct GPURosenbrock23Integrator{IIP, S, T, ST, P, F, TS, CB, AlgType} <
     t::T                  # current time
     t0::T                 # initial time, only for reinit
     dt::T                 # step size
+    dtstep::T             # size of the latest step, shorter than dt when it ends at a tstop
     tdir::T
     p::P                  # parameter container
     u_modified::Bool
@@ -51,7 +52,7 @@ const GPURB23I = GPURosenbrock23Integrator
         alg, f, copy(u0), copy(u0),
         copy(u0), t0, t0,
         t0,
-        dt,
+        dt, dt,
         sign(dt), p, true, tstops, 1,
         callback,
         save_everystep, saveat, 1, 1,
@@ -77,7 +78,7 @@ mutable struct GPUARosenbrock23Integrator{
         CB,
         AlgType,
     } <:
-    DiffEqBase.AbstractODEIntegrator{AlgType, IIP, S, T}
+    SciMLBase.AbstractODEIntegrator{AlgType, IIP, S, T}
     alg::AlgType
     f::F                  # eom
     uprev::S              # previous state
@@ -181,7 +182,7 @@ end
 ##########################
 # Fixed Step
 mutable struct GPURodas4Integrator{IIP, S, T, ST, P, F, TS, CB, TabType, AlgType} <:
-    DiffEqBase.AbstractODEIntegrator{AlgType, IIP, S, T}
+    SciMLBase.AbstractODEIntegrator{AlgType, IIP, S, T}
     alg::AlgType
     f::F                  # eom
     uprev::S              # previous state
@@ -191,6 +192,7 @@ mutable struct GPURodas4Integrator{IIP, S, T, ST, P, F, TS, CB, TabType, AlgType
     t::T                  # current time
     t0::T                 # initial time, only for reinit
     dt::T                 # step size
+    dtstep::T             # size of the latest step, shorter than dt when it ends at a tstop
     tdir::T
     p::P                  # parameter container
     u_modified::Bool
@@ -236,7 +238,7 @@ const GPURodas4I = GPURodas4Integrator
         copy(u0), t0,
         t0,
         t0,
-        dt,
+        dt, dt,
         sign(dt), p,
         true,
         tstops, 1,
@@ -268,7 +270,7 @@ mutable struct GPUARodas4Integrator{
         TabType,
         AlgType,
     } <:
-    DiffEqBase.AbstractODEIntegrator{AlgType, IIP, S, T}
+    SciMLBase.AbstractODEIntegrator{AlgType, IIP, S, T}
     alg::AlgType
     f::F                  # eom
     uprev::S              # previous state
@@ -390,7 +392,7 @@ end
         copy(u0), t0,
         t0,
         t0,
-        dt,
+        dt, dt,
         sign(dt), p,
         true,
         tstops, 1,
@@ -481,6 +483,7 @@ mutable struct GPURodas3Integrator{IIP, S, T, ST, P, F, TS, CB, TabType, AlgType
     t::T
     t0::T
     dt::T
+    dtstep::T
     tdir::T
     p::P
     u_modified::Bool
@@ -513,6 +516,7 @@ const GPURodas3I = GPURodas3Integrator
         TS, CB, ST,
     }
     !IIP && @assert S <: SArray
+    _check_dense_output_support(alg, f, saveat, tstops, callback)
     event_last_time = 1
     vector_event_last_time = 0
     last_event_error = zero(T)
@@ -526,7 +530,7 @@ const GPURodas3I = GPURodas3Integrator
         copy(u0), t0,
         t0,
         t0,
-        dt,
+        dt, dt,
         sign(dt), p,
         true,
         tstops, 1,
@@ -606,6 +610,7 @@ const GPUARodas3I = GPUARodas3Integrator
         CB, ST,
     }
     !IIP && @assert S <: SArray
+    _check_dense_output_support(alg, f, saveat, tstops, callback)
     qoldinit = T(1.0e-4)
     event_last_time = 1
     vector_event_last_time = 0
@@ -659,7 +664,7 @@ end
 ##########################
 # Fixed Step
 mutable struct GPURodas5PIntegrator{IIP, S, T, ST, P, F, TS, CB, TabType, AlgType} <:
-    DiffEqBase.AbstractODEIntegrator{AlgType, IIP, S, T}
+    SciMLBase.AbstractODEIntegrator{AlgType, IIP, S, T}
     alg::AlgType
     f::F                  # eom
     uprev::S              # previous state
@@ -669,6 +674,7 @@ mutable struct GPURodas5PIntegrator{IIP, S, T, ST, P, F, TS, CB, TabType, AlgTyp
     t::T                  # current time
     t0::T                 # initial time, only for reinit
     dt::T                 # step size
+    dtstep::T             # size of the latest step, shorter than dt when it ends at a tstop
     tdir::T
     p::P                  # parameter container
     u_modified::Bool
@@ -715,7 +721,7 @@ const GPURodas5PI = GPURodas5PIntegrator
         copy(u0), t0,
         t0,
         t0,
-        dt,
+        dt, dt,
         sign(dt), p,
         true,
         tstops, 1,
@@ -738,7 +744,7 @@ mutable struct GPUARodas5PIntegrator{
         IIP, S, T, ST, P, F, N, TOL, Q, TS, CB, TabType,
         AlgType,
     } <:
-    DiffEqBase.AbstractODEIntegrator{AlgType, IIP, S, T}
+    SciMLBase.AbstractODEIntegrator{AlgType, IIP, S, T}
     alg::AlgType
     f::F                  # eom
     uprev::S              # previous state
@@ -842,7 +848,7 @@ end
 ##########################
 # Fixed Step
 mutable struct GPUKvaerno3Integrator{IIP, S, T, ST, P, F, TS, CB, TabType, AlgType} <:
-    DiffEqBase.AbstractODEIntegrator{AlgType, IIP, S, T}
+    SciMLBase.AbstractODEIntegrator{AlgType, IIP, S, T}
     alg::AlgType
     f::F                  # eom
     uprev::S              # previous state
@@ -852,6 +858,7 @@ mutable struct GPUKvaerno3Integrator{IIP, S, T, ST, P, F, TS, CB, TabType, AlgTy
     t::T                  # current time
     t0::T                 # initial time, only for reinit
     dt::T                 # step size
+    dtstep::T             # size of the latest step, shorter than dt when it ends at a tstop
     tdir::T
     p::P                  # parameter container
     u_modified::Bool
@@ -898,7 +905,7 @@ const GPUKvaerno3I = GPUKvaerno3Integrator
         t0,
         t0,
         t0,
-        dt,
+        dt, dt,
         sign(dt), p,
         true,
         tstops, 1,
@@ -921,7 +928,7 @@ mutable struct GPUAKvaerno3Integrator{
         IIP, S, T, ST, P, F, N, TOL, Q, TS, CB, TabType,
         AlgType,
     } <:
-    DiffEqBase.AbstractODEIntegrator{AlgType, IIP, S, T}
+    SciMLBase.AbstractODEIntegrator{AlgType, IIP, S, T}
     alg::AlgType
     f::F                  # eom
     uprev::S              # previous state
@@ -1024,7 +1031,7 @@ end
 ##########################
 # Fixed Step
 mutable struct GPUKvaerno5Integrator{IIP, S, T, ST, P, F, TS, CB, TabType, AlgType} <:
-    DiffEqBase.AbstractODEIntegrator{AlgType, IIP, S, T}
+    SciMLBase.AbstractODEIntegrator{AlgType, IIP, S, T}
     alg::AlgType
     f::F                  # eom
     uprev::S              # previous state
@@ -1034,6 +1041,7 @@ mutable struct GPUKvaerno5Integrator{IIP, S, T, ST, P, F, TS, CB, TabType, AlgTy
     t::T                  # current time
     t0::T                 # initial time, only for reinit
     dt::T                 # step size
+    dtstep::T             # size of the latest step, shorter than dt when it ends at a tstop
     tdir::T
     p::P                  # parameter container
     u_modified::Bool
@@ -1080,7 +1088,7 @@ const GPUKvaerno5I = GPUKvaerno5Integrator
         t0,
         t0,
         t0,
-        dt,
+        dt, dt,
         sign(dt), p,
         true,
         tstops, 1,
@@ -1103,7 +1111,7 @@ mutable struct GPUAKvaerno5Integrator{
         IIP, S, T, ST, P, F, N, TOL, Q, TS, CB, TabType,
         AlgType,
     } <:
-    DiffEqBase.AbstractODEIntegrator{AlgType, IIP, S, T}
+    SciMLBase.AbstractODEIntegrator{AlgType, IIP, S, T}
     alg::AlgType
     f::F                  # eom
     uprev::S              # previous state
@@ -1208,8 +1216,8 @@ end
 
 # GPURosenbrock23Integrator
 @inline function (integrator::GPURB23I)(t)
-    Θ = (t - integrator.tprev) / integrator.dt
-    return _ode_interpolant(Θ, integrator.dt, integrator.uprev, integrator)
+    Θ = (t - integrator.tprev) / integrator.dtstep
+    return _ode_interpolant(Θ, integrator.dtstep, integrator.uprev, integrator)
 end
 
 @inline function DiffEqBase.u_modified!(integrator::GPURB23I, bool::Bool)
@@ -1228,8 +1236,8 @@ end
 
 # GPURodas3Integrator
 @inline function (integrator::GPURodas3I)(t)
-    Θ = (t - integrator.tprev) / integrator.dt
-    return _ode_interpolant(Θ, integrator.dt, integrator.uprev, integrator)
+    Θ = (t - integrator.tprev) / integrator.dtstep
+    return _ode_interpolant(Θ, integrator.dtstep, integrator.uprev, integrator)
 end
 
 @inline function DiffEqBase.u_modified!(integrator::GPURodas3I, bool::Bool)
@@ -1248,8 +1256,8 @@ end
 
 # GPURodas4Integrator
 @inline function (integrator::GPURodas4I)(t)
-    Θ = (t - integrator.tprev) / integrator.dt
-    return _ode_interpolant(Θ, integrator.dt, integrator.uprev, integrator)
+    Θ = (t - integrator.tprev) / integrator.dtstep
+    return _ode_interpolant(Θ, integrator.dtstep, integrator.uprev, integrator)
 end
 
 @inline function DiffEqBase.u_modified!(integrator::GPURodas4I, bool::Bool)
@@ -1268,8 +1276,8 @@ end
 
 # GPURodas5PIntegrator
 @inline function (integrator::GPURodas5PI)(t)
-    Θ = (t - integrator.tprev) / integrator.dt
-    return _ode_interpolant(Θ, integrator.dt, integrator.uprev, integrator)
+    Θ = (t - integrator.tprev) / integrator.dtstep
+    return _ode_interpolant(Θ, integrator.dtstep, integrator.uprev, integrator)
 end
 
 @inline function DiffEqBase.u_modified!(integrator::GPURodas5PI, bool::Bool)
@@ -1288,8 +1296,8 @@ end
 
 # GPUKvaerno3Integrator
 @inline function (integrator::GPUKvaerno3I)(t)
-    Θ = (t - integrator.tprev) / integrator.dt
-    return _ode_interpolant(Θ, integrator.dt, integrator.uprev, integrator)
+    Θ = (t - integrator.tprev) / integrator.dtstep
+    return _ode_interpolant(Θ, integrator.dtstep, integrator.uprev, integrator)
 end
 
 @inline function DiffEqBase.u_modified!(integrator::GPUKvaerno3I, bool::Bool)
@@ -1308,8 +1316,8 @@ end
 
 # GPUKvaerno5Integrator
 @inline function (integrator::GPUKvaerno5I)(t)
-    Θ = (t - integrator.tprev) / integrator.dt
-    return _ode_interpolant(Θ, integrator.dt, integrator.uprev, integrator)
+    Θ = (t - integrator.tprev) / integrator.dtstep
+    return _ode_interpolant(Θ, integrator.dtstep, integrator.uprev, integrator)
 end
 
 @inline function DiffEqBase.u_modified!(integrator::GPUKvaerno5I, bool::Bool)
