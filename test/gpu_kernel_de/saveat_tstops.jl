@@ -30,7 +30,7 @@ cases = [
 # Interpolating with the unshortened step size gives errors above 0.4.
 algs = [
     GPUTsit5() => 1.0e-8, GPUVern7() => 1.0e-8, GPUVern9() => 1.0e-8,
-    GPURosenbrock23() => 1.0e-8, GPURodas4() => 1.0e-8, GPURodas5P() => 1.0e-8,
+    GPURosenbrock23() => 1.0e-8, GPURodas3() => 1.0e-8, GPURodas4() => 1.0e-8, GPURodas42() => 1.0e-8, GPURodas5P() => 1.0e-8,
     GPUKvaerno3() => 0.05, GPUKvaerno5() => 0.05,
 ]
 

@@ -2,7 +2,7 @@ using DiffEqGPU, KernelAbstractions, SciMLBase, StaticArrays, Test
 
 const ADAPTIVE_ALGS = (
     GPUTsit5(), GPUTsit5IController(), GPUVern7(), GPUVern9(),
-    GPURosenbrock23(), GPURodas4(), GPURodas5P(), GPUKvaerno3(), GPUKvaerno5(),
+    GPURosenbrock23(), GPURodas3(), GPURodas4(), GPURodas42(), GPURodas5P(), GPUKvaerno3(), GPUKvaerno5(),
 )
 
 # Drives `step!` directly with an iteration cap so that an integrator that stops

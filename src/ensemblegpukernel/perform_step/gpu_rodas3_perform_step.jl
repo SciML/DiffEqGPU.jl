@@ -3,8 +3,7 @@
 @inline function _has_algebraic_rows(mm::StaticMatrix{N, N}) where {N}
     return any(ntuple(i -> all(iszero, ntuple(j -> @inbounds(mm[i, j]), Val(N))), Val(N)))
 end
-
-@inline _mass_matrix_of(f) = hasproperty(f, :mass_matrix) ? f.mass_matrix : I
+_has_algebraic_rows(mm::AbstractMatrix) = any(i -> all(iszero, view(mm, i, :)), axes(mm, 1))
 
 # Endpoint derivatives `M⁻¹ f` for the Hermite dense output. They do not exist for
 # algebraic equations, which `_check_dense_output_support` keeps from using them.
@@ -14,21 +13,24 @@ end
     return solve_factored(factorize_W(mm), F)
 end
 
-@inline function _requests_dense_output(saveat, tstops, callback)
+function _requests_dense_output(saveat, tstops, callback)
     saveat !== nothing && !isempty(saveat) && return true
     tstops !== nothing && !isempty(tstops) && return true
     return callback !== nothing && hasproperty(callback, :continuous_callbacks) &&
         !isempty(callback.continuous_callbacks)
 end
 
+_check_dense_output_support(alg, prob, saveat, tstops, callback) = nothing
+
 # `GPURodas3` has no dense output that is consistent with algebraic equations.
-@inline function _check_dense_output_support(::GPURodas3, f, saveat, tstops, callback)
-    if _has_algebraic_rows(_mass_matrix_of(f)) &&
+function _check_dense_output_support(::GPURodas3, prob, saveat, tstops, callback)
+    saveat = something(saveat, get(prob.kwargs, :saveat, nothing), Some(nothing))
+    if _has_algebraic_rows(prob.f.mass_matrix) &&
             _requests_dense_output(saveat, tstops, callback)
         throw(
             ArgumentError(
-                "GPURodas3 has no dense output for problems with algebraic equations; " *
-                    "use GPURodas4, GPURodas42 or GPURodas5P with saveat, tstops or continuous callbacks."
+                "GPURodas3 has no dense output for problems with algebraic equations. " *
+                    "Use GPURodas4, GPURodas42 or GPURodas5P with saveat, tstops or continuous callbacks."
             )
         )
     end

@@ -23,7 +23,7 @@ prob = ODEProblem{false}(func, u0, (0.0f0, 10.0f0))
 prob_func = (prob, ctx) -> remake(prob, p = prob.p)
 monteprob = EnsembleProblem(prob, safetycopy = false)
 
-algs = [GPURosenbrock23(), GPURodas4()]
+algs = [GPURosenbrock23(), GPURodas3(), GPURodas4(), GPURodas42()]
 diffeq_algs = [Rosenbrock23(), Rodas4()]
 
 for (alg, diffeq_alg) in zip(algs, diffeq_algs)

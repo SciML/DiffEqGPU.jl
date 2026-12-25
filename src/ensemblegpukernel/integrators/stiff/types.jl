@@ -516,7 +516,6 @@ const GPURodas3I = GPURodas3Integrator
         TS, CB, ST,
     }
     !IIP && @assert S <: SArray
-    _check_dense_output_support(alg, f, saveat, tstops, callback)
     event_last_time = 1
     vector_event_last_time = 0
     last_event_error = zero(T)
@@ -610,7 +609,6 @@ const GPUARodas3I = GPUARodas3Integrator
         CB, ST,
     }
     !IIP && @assert S <: SArray
-    _check_dense_output_support(alg, f, saveat, tstops, callback)
     qoldinit = T(1.0e-4)
     event_last_time = 1
     vector_event_last_time = 0
