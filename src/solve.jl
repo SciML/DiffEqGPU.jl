@@ -623,7 +623,7 @@ function extract_dus(us)
     return map(1:size(us[1], 2)) do k
         map(us) do u
             du_i = zeros(utype, jsize)
-            for i in size(u, 1)
+            for i in 1:size(u, 1)
                 du_i[i, :] = ForwardDiff.partials(u[i, k])
             end
             du_i
@@ -693,6 +693,8 @@ function ChainRulesCore.rrule(
         dus = extract_dus(us)
         _Δ = Δ[2]
         adj = map(eachindex(dus)) do j
+            # The loss doesn't use this trajectory.
+            _Δ[j] isa ChainRulesCore.AbstractZero && return zeros(eltype(dus[j][1]), size(dus[j][1], 2))
             sum(eachindex(dus[j])) do i
                 J = dus[j][i]
                 if _Δ[j] isa AbstractVector
