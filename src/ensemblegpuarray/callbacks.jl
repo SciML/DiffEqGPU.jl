@@ -60,12 +60,17 @@ function generate_callback(x)
     error("Callback unsupported")
 end
 
-function generate_callback(prob, I, ensemblealg; kwargs...)
-    prob_cb = get(prob.kwargs, :callback, ())
-    kwarg_cb = get(kwargs, :merge_callbacks, false) ? get(kwargs, :callback, ()) : ()
+# A `callback` keyword is merged with the problem's callback, or replaces it when
+# `merge_callbacks = false`, like in `solve` for a single problem.
+function generate_callback(prob, I, ensemblealg; merge_callbacks = true, kwargs...)
+    kwarg_cb = something(get(kwargs, :callback, nothing), ())
+    prob_cb = if haskey(kwargs, :callback) && !merge_callbacks
+        ()
+    else
+        something(get(prob.kwargs, :callback, nothing), ())
+    end
 
-    if (prob_cb === nothing || isempty(prob_cb)) &&
-            (kwarg_cb === nothing || isempty(kwarg_cb))
+    if isempty(prob_cb) && isempty(kwarg_cb)
         return nothing
     else
         return CallbackSet(

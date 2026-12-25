@@ -168,17 +168,31 @@ end
     end
 end
 
+# The integrator that a callback sees for trajectory `i`. With different time spans, `t` is the
+# normalized time and `p` holds `ParamWrapper`s, like in `gpu_kernel`.
+@inline function column_integrator(u, t, p, i)
+    return @views @inbounds FakeIntegrator(u[:, i], t, ensemble_param(p, i))
+end
+@inline function column_integrator(u, t, params::AbstractArray{<:ParamWrapper}, i)
+    @inbounds (; params, data) = params[i]
+    t0, tf = data
+    t_phys = @muladd (tf - t0) * t + t0
+    # Rounding can miss `tf`, and a condition like `t >= tf` must hold at the end.
+    t_phys = ifelse(isone(t), oftype(t_phys, tf), t_phys)
+    return @views @inbounds FakeIntegrator(u[:, i], t_phys, params)
+end
+
+@inline trajectory_condition(condition, integrator) =
+    condition(integrator.u, integrator.t, integrator)
+
 @muladd @kernel function discrete_condition_kernel(condition, cur, @Const(u), @Const(t), @Const(p))
     i = @index(Global, Linear)
-    @views @inbounds cur[i] = condition(
-        u[:, i], t, FakeIntegrator(u[:, i], t, ensemble_param(p, i))
-    )
+    @inbounds cur[i] = trajectory_condition(condition, column_integrator(u, t, p, i))
 end
 
 @muladd @kernel function discrete_affect!_kernel(affect!, cur, u, t, p)
     i = @index(Global, Linear)
-    @views @inbounds cur[i] &&
-        affect!(FakeIntegrator(u[:, i], t, ensemble_param(p, i)))
+    @inbounds cur[i] && affect!(column_integrator(u, t, p, i))
 end
 
 @muladd @kernel function continuous_condition_kernel(
@@ -186,10 +200,12 @@ end
         @Const(p)
     )
     i = @index(Global, Linear)
-    @views @inbounds out[i] = condition(
-        u[:, i], t, FakeIntegrator(u[:, i], t, ensemble_param(p, i))
-    )
+    @inbounds out[i] = trajectory_condition(condition, column_integrator(u, t, p, i))
 end
+
+# `affect!` or `affect_neg!` is `nothing` when crossings in that direction have no effect.
+@inline apply_affect!(affect!, integrator) = affect!(integrator)
+@inline apply_affect!(::Nothing, integrator) = nothing
 
 @muladd @kernel function continuous_affect!_kernel(
         affect!, affect_neg!, simultaneous_events, u, t, p
@@ -197,9 +213,9 @@ end
     i = @index(Global, Linear)
     @inbounds event_direction = simultaneous_events[i]
     if event_direction == Int8(1)
-        @views @inbounds affect!(FakeIntegrator(u[:, i], t, ensemble_param(p, i)))
+        @inbounds apply_affect!(affect!, column_integrator(u, t, p, i))
     elseif event_direction == Int8(-1)
-        @views @inbounds affect_neg!(FakeIntegrator(u[:, i], t, ensemble_param(p, i)))
+        @inbounds apply_affect!(affect_neg!, column_integrator(u, t, p, i))
     end
 end
 
