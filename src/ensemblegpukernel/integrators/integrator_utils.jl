@@ -312,27 +312,6 @@ end
     return discrete_modified || bool, saved_in_cb || saved_in_cb2
 end
 
-@inline function interpolate(
-        integrator::SciMLBase.AbstractODEIntegrator{
-            AlgType,
-            IIP,
-            S,
-            T,
-        },
-        t
-    ) where {AlgType <: GPUODEAlgorithm, IIP, S, T}
-    dt = _step_dt(integrator)
-    θ = (t - integrator.tprev) / dt
-    b1θ, b2θ, b3θ, b4θ, b5θ, b6θ, b7θ = SimpleDiffEq.bθs(integrator.rs, θ)
-    return integrator.uprev +
-        dt *
-        (
-        b1θ * integrator.k1 + b2θ * integrator.k2 + b3θ * integrator.k3 +
-            b4θ * integrator.k4 + b5θ * integrator.k5 + b6θ * integrator.k6 +
-            b7θ * integrator.k7
-    )
-end
-
 @inline function _change_t_via_interpolation!(
         integrator::SciMLBase.AbstractODEIntegrator{
             AlgType,
