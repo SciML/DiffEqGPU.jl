@@ -186,5 +186,13 @@ end
     )
 
     @test overshoot_sol.u[1].t == Float32[0, 0.3]
-    @test overshoot_sol.u[1].u[end] == shrunk_sol.u[1].u[end]
+    adaptive_u = overshoot_sol.u[1].u[end]
+    shrunk_u = shrunk_sol.u[1].u[end]
+    if alg isa GPURodas5P
+        # Float32 stage-sum rounding differs by a few ulp between the two step!
+        # methods; an unclamped step would be off by O(1).
+        @test isapprox(adaptive_u, shrunk_u; rtol = 8 * eps(Float32))
+    else
+        @test adaptive_u == shrunk_u
+    end
 end
