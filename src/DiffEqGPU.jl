@@ -36,7 +36,6 @@ using SimpleDiffEq: SimpleDiffEq, GPUSimpleATsit5, GPUSimpleAVern7, GPUSimpleAVe
 using StaticArrays: StaticArrays
 using StaticArraysCore: MArray, MMatrix, SArray, SMatrix, SVector, Size,
     StaticMatrix, StaticVector, similar_type
-using Parameters: Parameters
 using PrecompileTools: @compile_workload, @setup_workload
 using MuladdMacro: MuladdMacro, @muladd
 using Random: Random
