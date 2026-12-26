@@ -81,10 +81,10 @@ end
     beta1, beta2, qmax, qmin, gamma, qoldinit,
         _ = build_adaptive_controller_cache(integ.alg, T)
 
-    dt = integ.dtnew
     t = integ.t
     p = integ.p
     tf = integ.tf
+    dt = integ.tdir * min(abs(integ.dtnew), abs(_next_stop(integ, tf) - t))
     f = integ.f
     integ.uprev = integ.u
     uprev = integ.u
@@ -203,7 +203,7 @@ end
                 integ.u = integ(integ.t)
             end
             integ.tstops_idx += 1
-        elseif (tf - t - dt) < dtmin
+        elseif integ.tdir * (tf - t - dt) < dtmin
             integ.t = tf
         else
             integ.t += dt

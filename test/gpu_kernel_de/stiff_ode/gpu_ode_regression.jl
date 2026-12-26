@@ -170,3 +170,29 @@ for alg in algs
         )
     end
 end
+
+@testset "Adaptive final state after overshoot ($alg)" for alg in
+    (GPURosenbrock23(), GPURodas4(), GPURodas5P(), GPUKvaerno3(), GPUKvaerno5())
+    unit_rate(u, p, t) = SVector(1.0f0)
+    overshoot_prob = ODEProblem{false}(unit_rate, SVector(0.0f0), (0.0f0, 0.3f0))
+    overshoot_ensemble = EnsembleProblem(overshoot_prob; safetycopy = false)
+    overshoot_sol = solve(
+        overshoot_ensemble, alg, EnsembleGPUKernel(backend, 0.0);
+        trajectories = 2, adaptive = true, dt = 1.0f0, save_everystep = false
+    )
+    shrunk_sol = solve(
+        overshoot_ensemble, alg, EnsembleGPUKernel(backend, 0.0);
+        trajectories = 2, adaptive = false, dt = 0.3f0, save_everystep = false
+    )
+
+    @test overshoot_sol.u[1].t == Float32[0, 0.3]
+    adaptive_u = overshoot_sol.u[1].u[end]
+    shrunk_u = shrunk_sol.u[1].u[end]
+    if alg isa GPURodas5P
+        # Float32 stage-sum rounding differs by a few ulp between the two step!
+        # methods; an unclamped step would be off by O(1).
+        @test isapprox(adaptive_u, shrunk_u; rtol = 8 * eps(Float32))
+    else
+        @test adaptive_u == shrunk_u
+    end
+end
