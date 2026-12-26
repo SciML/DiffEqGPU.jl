@@ -110,64 +110,6 @@ end
     end
 end
 
-@muladd @kernel function jac_kernel(
-        f, J, @Const(u),
-        @Const(params::AbstractArray{ParamWrapper{P, T}}),
-        @Const(t)
-    ) where {P, T}
-    i = @index(Global, Linear) - 1
-    section = (1 + (i * size(u, 1))):((i + 1) * size(u, 1))
-    @inbounds p = params[i + 1].params
-    @inbounds tspan = params[i + 1].data
-
-    # reparameterization
-    t_phys = (tspan[2] - tspan[1]) * t + tspan[1]
-
-    @views @inbounds f(J[section, section], u[:, i + 1], p, t_phys)
-    @inbounds for j in section, k in section
-
-        J[k, j] = J[k, j] * (tspan[2] - tspan[1])
-    end
-end
-
-@muladd @kernel function jac_kernel_oop(
-        f, J, @Const(u),
-        @Const(params::AbstractArray{ParamWrapper{P, T}}),
-        @Const(t)
-    ) where {P, T}
-    i = @index(Global, Linear) - 1
-    section = (1 + (i * size(u, 1))):((i + 1) * size(u, 1))
-
-    @inbounds p = params[i + 1].params
-    @inbounds tspan = params[i + 1].data
-
-    # reparameterization
-    t_phys = (tspan[2] - tspan[1]) * t + tspan[1]
-
-    @views @inbounds x = f(u[:, i + 1], p, t_phys)
-
-    @inbounds for j in section, k in section
-
-        J[k, j] = x[k, j] * (tspan[2] - tspan[1])
-    end
-end
-
-@muladd @kernel function jac_kernel(f, J, @Const(u), @Const(p), @Const(t))
-    i = @index(Global, Linear) - 1
-    section = (1 + (i * size(u, 1))):((i + 1) * size(u, 1))
-    @views @inbounds f(J[section, section], u[:, i + 1], ensemble_param(p, i + 1), t)
-end
-
-@muladd @kernel function jac_kernel_oop(f, J, @Const(u), @Const(p), @Const(t))
-    i = @index(Global, Linear) - 1
-    section = (1 + (i * size(u, 1))):((i + 1) * size(u, 1))
-    @views @inbounds x = f(u[:, i + 1], ensemble_param(p, i + 1), t)
-    @inbounds for j in section, k in section
-
-        J[k, j] = x[k, j]
-    end
-end
-
 @muladd @kernel function discrete_condition_kernel(condition, cur, @Const(u), @Const(t), @Const(p))
     i = @index(Global, Linear)
     @views @inbounds cur[i] = condition(
@@ -405,26 +347,6 @@ end
     end
     @inbounds for i in 1:len
         _W[i, i] = -inv(gamma) + _W[i, i]
-    end
-end
-
-@muladd @kernel function gpu_kernel_tgrad(
-        f::AbstractArray{T}, du, @Const(u), @Const(p),
-        @Const(t)
-    ) where {T}
-    i = @index(Global, Linear)
-    @inbounds f = f[i].tgrad
-    @views @inbounds f(du[:, i], u[:, i], ensemble_param(p, i), t)
-end
-@muladd @kernel function gpu_kernel_oop_tgrad(
-        f::AbstractArray{T}, du, @Const(u), @Const(p),
-        @Const(t)
-    ) where {T}
-    i = @index(Global, Linear)
-    @inbounds f = f[i].tgrad
-    @views @inbounds x = f(u[:, i], ensemble_param(p, i), t)
-    @inbounds for j in 1:size(du, 1)
-        du[j, i] = x[j]
     end
 end
 
