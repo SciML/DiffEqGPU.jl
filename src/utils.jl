@@ -242,20 +242,3 @@ function _compatible_mass_matrix(mm, N)
     (mm isa StaticArrays.StaticArray || mm === LinearAlgebra.I) && return mm
     return StaticArrays.SMatrix{N, N}(mm)
 end
-
-function _maybe_convert_mass_matrix(prob)
-    mm = prob.f.mass_matrix
-    # Already an SArray, UniformScaling, or I — nothing to do
-    (mm isa Union{StaticArrays.StaticArray, LinearAlgebra.UniformScaling}) && return prob
-    # Convert to SMatrix
-    N = length(prob.u0)
-    smm = StaticArrays.SMatrix{N, N}(mm)
-    oldf = prob.f
-    newf = SciMLBase.ODEFunction{SciMLBase.isinplace(oldf), SciMLBase.specialization(oldf)}(
-        oldf.f;
-        jac = oldf.jac,
-        mass_matrix = smm,
-        initialization_data = oldf.initialization_data
-    )
-    return remake(prob; f = newf)
-end
