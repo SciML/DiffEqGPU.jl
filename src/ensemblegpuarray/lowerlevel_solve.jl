@@ -51,15 +51,30 @@ function vectorized_map_solve(
         kwargs...
     )
 
+    # `probs` only needs integer indexing (it can be a tuple, for example).
+    batch = [probs[i] for i in 1:length(I)]
+    check_array_batch(batch)
+    # Unlike `solve`, this entry point integrates every column over the first time span.
+    if first(batch).f isa SciMLBase.DynamicalODEFunction &&
+            any(prob -> !isequal(prob.tspan, first(batch).tspan), batch)
+        throw(ArgumentError("`vectorized_map_solve` needs the same `tspan` for every dynamical problem; use `solve` with an `EnsembleProblem` for different time spans"))
+    end
     # Keep an n×1 matrix for singleton state batches (lower-level API contract).
-    u0 = hcat([Array(probs[i].u0) for i in 1:length(I)]...)
-    p = pack_ordinary_parameters([probs[i] for i in 1:length(I)])
+    u0 = hcat([Array(prob.u0) for prob in batch]...)
+    p = pack_ordinary_parameters(batch)
 
-    prob = probs[1]
+    prob = first(batch)
     return sol = vectorized_map_solve_up(
         prob, alg, ensemblealg, I, u0, p;
         adaptive, kwargs...
     )
+end
+
+# `LinSolveGPUSplitFactorize` solves with the per-trajectory LU factors that the `Wfact`
+# generated from `f.jac` writes; without `f.jac` the algorithm keeps its own linear solver.
+function ensemble_array_alg(alg, f, len)
+    hasproperty(alg, :linsolve) && SciMLBase.has_jac(f) || return alg
+    return remake(alg, linsolve = LinSolveGPUSplitFactorize(len, -1))
 end
 
 function vectorized_map_solve_up(prob, alg, ensemblealg, I, u0, p; kwargs...)
@@ -90,14 +105,9 @@ function vectorized_map_solve_up(prob, alg, ensemblealg, I, u0, p; kwargs...)
         colorvec = nothing
     end
 
+    _alg = ensemble_array_alg(alg, prob.f, len)
     _callback = generate_callback(prob, length(I), ensemblealg; kwargs...)
     prob = generate_problem(prob, u0, p, jac_prototype, colorvec)
-
-    if hasproperty(alg, :linsolve)
-        _alg = remake(alg, linsolve = LinSolveGPUSplitFactorize(len, -1))
-    else
-        _alg = alg
-    end
 
     return sol = solve(
         prob, _alg; kwargs..., callback = _callback, merge_callbacks = false,

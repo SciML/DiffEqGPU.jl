@@ -37,13 +37,29 @@ gpu_prob = DiffEqGPU.make_prob_compatible(prob)
 make_prob_compatible(prob; kwargs...) = prob
 make_parameter_compatible(p) = p
 
-function make_prob_compatible(prob::T) where {T <: ODEProblem}
+function make_prob_compatible(prob::ODEProblem{uType, tType, iip}) where {uType, tType, iip}
     if SciMLBase.has_initialization_data(prob.f)
         return _initialized_problem_compatible(prob)
     end
 
-    prob = remake(prob; p = make_parameter_compatible(prob.p))
-    return convert(ImmutableODEProblem, _maybe_convert_mass_matrix(prob))
+    p = make_parameter_compatible(prob.p)
+    mm = prob.f.mass_matrix
+    f = if mm isa Union{StaticArrays.StaticArray, LinearAlgebra.UniformScaling}
+        prob.f
+    else
+        N = length(prob.u0)
+        oldf = prob.f
+        SciMLBase.ODEFunction{SciMLBase.isinplace(oldf), SciMLBase.specialization(oldf)}(
+            oldf.f;
+            jac = oldf.jac,
+            mass_matrix = StaticArrays.SMatrix{N, N}(mm),
+            initialization_data = oldf.initialization_data
+        )
+    end
+    if isempty(prob.kwargs)
+        return ImmutableODEProblem{iip}(f, prob.u0, prob.tspan, p, prob.problem_type)
+    end
+    return ImmutableODEProblem{iip}(f, prob.u0, prob.tspan, p, prob.problem_type; prob.kwargs...)
 end
 
 function _initialized_problem_compatible(prob)
@@ -171,6 +187,9 @@ function _to_unbounded_initialization(u, lb, ub)
     end
 end
 
+# Verbosity controls host logging, so device initialization omits it.
+_device_initialization_kwargs(; verbose = nothing, kwargs...) = kwargs
+
 function make_nonlinear_problem_compatible(prob::SciMLBase.NonlinearLeastSquaresProblem)
     static_u0 = make_static_storage(prob.u0)
     static_p = make_parameter_compatible(prob.p)
@@ -197,7 +216,7 @@ function make_nonlinear_problem_compatible(prob::SciMLBase.NonlinearLeastSquares
         compatible_f, static_u0, static_p;
         lb = nothing,
         ub = nothing,
-        prob.kwargs...
+        _device_initialization_kwargs(; prob.kwargs...)...
     )
 end
 
@@ -215,7 +234,7 @@ function make_nonlinear_problem_compatible(
         make_static_storage(prob.u0),
         make_parameter_compatible(prob.p),
         prob.problem_type;
-        prob.kwargs...
+        _device_initialization_kwargs(; prob.kwargs...)...
     )
 end
 

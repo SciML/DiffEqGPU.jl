@@ -1,8 +1,7 @@
-@inline function step!(integ::GPUKvaerno5I{false, S, T}, ts, us) where {T, S}
+@muladd @inline function step!(integ::GPUKvaerno5I{false, S, T}, ts, us) where {T, S}
     dt = integ.dt
     t = integ.t
     p = integ.p
-    tmp = integ.tmp
     f = integ.f
     integ.uprev = integ.u
     uprev = integ.u
@@ -12,286 +11,229 @@
     @unpack α31, α32, α41, α42, α43, α51, α52, α53, α61, α62, α63 = integ.tab
 
     integ.tprev = t
-    saved_in_cb = false
-    adv_integ = true
-    ## Check if tstops are within the range of time-series
     if integ.tstops !== nothing && integ.tstops_idx <= length(integ.tstops) &&
             (integ.tstops[integ.tstops_idx] - integ.t - integ.dt - 100 * eps(T) < 0)
         integ.t = integ.tstops[integ.tstops_idx]
-        ## Set correct dt
         dt = integ.t - integ.tprev
         integ.tstops_idx += 1
     else
-        ##Advance the integrator
         integ.t += dt
     end
+    integ.dtstep = dt
+    integ.u_modified = false
 
-    if integ.u_modified
-        k1 = f(uprev, p, t)
-        integ.u_modified = false
-    else
-        @inbounds k1 = integ.k1
-    end
-
-    ## Build nlsolver
-
-    nlsolver = build_nlsolver(
-        integ.alg, integ.u, integ.p, integ.t, integ.dt, integ.f,
-        integ.tab.γ,
-        integ.tab.c3
-    )
-
-    ## Steps
+    k1, J = _value_and_jacobian(integ.alg, f, uprev, p, t)
+    mass_matrix = f.mass_matrix
+    W_fact = factorize_W(-mass_matrix + (γ * dt) * J)
 
     # FSAL Step 1
-
     z₁ = dt * k1
 
-    ##### Step 2
-    @set! nlsolver.z = z₁
-    @set! nlsolver.tmp = uprev + γ * z₁
-    @set! nlsolver.c = γ
+    # Step 2
+    tmp2 = uprev + γ * z₁
+    z₂, W_fact = _nlsolve_simplified_fixed(integ.alg, W_fact, f, mass_matrix, z₁, tmp2, γ, 2 * γ, t, dt, p)
 
-    nlsolver = nlsolve(nlsolver, integ)
+    # Step 3
+    z₃_init = α31 * z₁ + α32 * z₂
+    tmp3 = uprev + a31 * z₁ + a32 * z₂
+    z₃, W_fact = _nlsolve_simplified_fixed(integ.alg, W_fact, f, mass_matrix, z₃_init, tmp3, γ, c3, t, dt, p)
 
-    z₂ = nlsolver.z
+    # Step 4
+    z₄_init = α41 * z₁ + α42 * z₂ + α43 * z₃
+    tmp4 = uprev + a41 * z₁ + a42 * z₂ + a43 * z₃
+    z₄, W_fact = _nlsolve_simplified_fixed(integ.alg, W_fact, f, mass_matrix, z₄_init, tmp4, γ, c4, t, dt, p)
 
-    ##### Step 3
+    # Step 5
+    z₅_init = α51 * z₁ + α52 * z₂ + α53 * z₃
+    tmp5 = uprev + a51 * z₁ + a52 * z₂ + a53 * z₃ + a54 * z₄
+    z₅, W_fact = _nlsolve_simplified_fixed(integ.alg, W_fact, f, mass_matrix, z₅_init, tmp5, γ, c5, t, dt, p)
 
-    z₃ = α31 * z₁ + α32 * z₂
+    # Step 6
+    z₆_init = α61 * z₁ + α62 * z₂ + α63 * z₃
+    tmp6 = uprev + a61 * z₁ + a63 * z₃ + a64 * z₄ + a65 * z₅
+    z₆, W_fact = _nlsolve_simplified_fixed(integ.alg, W_fact, f, mass_matrix, z₆_init, tmp6, γ, c6, t, dt, p)
 
-    @set! nlsolver.z = z₃
-    @set! nlsolver.tmp = uprev + a31 * z₁ + a32 * z₂
-    @set! nlsolver.c = c3
+    # Step 7
+    z₇_init = a61 * z₁ + a63 * z₃ + a64 * z₄ + a65 * z₅ + γ * z₆
+    tmp7 = uprev + a71 * z₁ + a73 * z₃ + a74 * z₄ + a75 * z₅ + a76 * z₆
+    z₇, W_fact = _nlsolve_simplified_fixed(integ.alg, W_fact, f, mass_matrix, z₇_init, tmp7, γ, one(T), t, dt, p)
 
-    nlsolver = nlsolve(nlsolver, integ)
-
-    z₃ = nlsolver.z
-
-    ################################## Solve Step 4
-
-    z₄ = α41 * z₁ + α42 * z₂ + α43 * z₃
-
-    @set! nlsolver.z = z₄
-    @set! nlsolver.tmp = uprev + a41 * z₁ + a42 * z₂ + a43 * z₃
-    @set! nlsolver.c = c4
-    nlsolver = nlsolve(nlsolver, integ)
-    z₄ = nlsolver.z
-
-    z₅ = α51 * z₁ + α52 * z₂ + α53 * z₃
-
-    @set! nlsolver.z = z₅
-    @set! nlsolver.tmp = uprev + a51 * z₁ + a52 * z₂ + a53 * z₃ + a54 * z₄
-    @set! nlsolver.c = c5
-
-    nlsolver = nlsolve(nlsolver, integ)
-    z₅ = nlsolver.z
-
-    z₆ = α61 * z₁ + α62 * z₂ + α63 * z₃
-
-    @set! nlsolver.z = z₆
-    @set! nlsolver.tmp = uprev + a61 * z₁ + a63 * z₃ + a64 * z₄ + a65 * z₅
-    @set! nlsolver.c = c6
-
-    nlsolver = nlsolve(nlsolver, integ)
-    z₆ = nlsolver.z
-
-    z₇ = a61 * z₁ + a63 * z₃ + a64 * z₄ + a65 * z₅ + γ * z₆
-
-    @set! nlsolver.z = z₇
-    @set! nlsolver.tmp = uprev + a71 * z₁ + a73 * z₃ + a74 * z₄ + a75 * z₅ + a76 * z₆
-    @set! nlsolver.c = one(nlsolver.c)
-
-    nlsolver = nlsolve(nlsolver, integ)
-    z₇ = nlsolver.z
-
-    integ.u = nlsolver.tmp + γ * z₇
-
-    k2 = z₇ ./ dt
+    integ.u = tmp7 + γ * z₇
+    k2 = z₇ * inv(dt)
 
     @inbounds begin # Necessary for interpolation
-        integ.k1 = f(integ.u, p, t)
+        integ.k1 = k1
         integ.k2 = k2
     end
 
     _, saved_in_cb = handle_callbacks!(integ, ts, us)
-
     return saved_in_cb
 end
 
-@inline function step!(integ::GPUAKvaerno5I{false, S, T}, ts, us) where {T, S}
+@muladd @inline function step!(integ::GPUAKvaerno5I{false, S, T}, ts, us) where {T, S}
     beta1, beta2, qmax, qmin, gamma, qoldinit,
-        _ = build_adaptive_controller_cache(
-        integ.alg,
-        T
-    )
+        _ = build_adaptive_controller_cache(integ.alg, T)
 
     t = integ.t
     p = integ.p
     tf = integ.tf
     dt = integ.tdir * min(abs(integ.dtnew), abs(_next_stop(integ, tf) - t))
-
-    tmp = integ.tmp
     f = integ.f
     integ.uprev = integ.u
     uprev = integ.u
-
-    qold = integ.qold
     abstol = integ.abstol
     reltol = integ.reltol
+    mass_matrix = f.mass_matrix
+    integ.u_modified = false
 
     @unpack γ, a31, a32, a41, a42, a43, a51, a52, a53, a54, a61, a63, a64,
         a65, a71, a73, a74, a75, a76, c3, c4, c5, c6 = integ.tab
     @unpack btilde1, btilde3, btilde4, btilde5, btilde6, btilde7 = integ.tab
     @unpack α31, α32, α41, α42, α43, α51, α52, α53, α61, α62, α63 = integ.tab
 
-    if integ.u_modified
-        k1 = f(uprev, p, t)
-        integ.u_modified = false
-    else
-        @inbounds k1 = integ.k1
-    end
+    # `uprev`, `p`, and `t` are invariant across rejected steps.
+    k1, J = _value_and_jacobian(integ.alg, f, uprev, p, t)
 
-    EEst = convert(T, Inf)
+    half = T(0.5)
+    dtmin = T(1.0e-14)
+    use_fast_pi = _use_fast_stiff_pi(S, T)
+    log2_qold2 = use_fast_pi ? 2.0f0 * _gpu_log2_f32(integ.qold) : 0.0f0
+    qold = integ.qold
 
-    while EEst > convert(T, 1.0)
-        dt < convert(T, 1.0f-14) && error("dt<dtmin")
+    while true
+        if dt < dtmin
+            integ.retcode = DiffEqBase.ReturnCode.DtLessThanMin
+            return false
+        end
 
-        ## Steps
-
-        nlsolver = build_nlsolver(
-            integ.alg, integ.u, integ.p, integ.t, dt, integ.f,
-            integ.tab.γ,
-            integ.tab.c3
-        )
+        W_fact = factorize_W(-mass_matrix + (γ * dt) * J)
 
         # FSAL Step 1
-
-        k1 = f(uprev, p, t)
-
         z₁ = dt * k1
 
-        ##### Step 2
-        @set! nlsolver.z = z₁
-        @set! nlsolver.tmp = uprev + γ * z₁
-        @set! nlsolver.c = γ
+        # Step 2
+        tmp2 = uprev + γ * z₁
+        z₂, W_fact, conv2 = _nlsolve_hybrid(
+            integ.alg, W_fact, f, mass_matrix, z₁, tmp2, γ, 2 * γ, t, dt, p, abstol, reltol, uprev
+        )
+        if !conv2
+            dt *= half
+            continue
+        end
 
-        nlsolver = nlsolve(nlsolver, integ)
-        z₂ = nlsolver.z
+        # Step 3
+        z₃_init = α31 * z₁ + α32 * z₂
+        tmp3 = uprev + a31 * z₁ + a32 * z₂
+        z₃, W_fact, conv3 = _nlsolve_hybrid(
+            integ.alg, W_fact, f, mass_matrix, z₃_init, tmp3, γ, c3, t, dt, p, abstol, reltol, uprev
+        )
+        if !conv3
+            dt *= half
+            continue
+        end
 
-        ##### Step 3
+        # Step 4
+        z₄_init = α41 * z₁ + α42 * z₂ + α43 * z₃
+        tmp4 = uprev + a41 * z₁ + a42 * z₂ + a43 * z₃
+        z₄, W_fact, conv4 = _nlsolve_hybrid(
+            integ.alg, W_fact, f, mass_matrix, z₄_init, tmp4, γ, c4, t, dt, p, abstol, reltol, uprev
+        )
+        if !conv4
+            dt *= half
+            continue
+        end
 
-        z₃ = α31 * z₁ + α32 * z₂
+        # Step 5
+        z₅_init = α51 * z₁ + α52 * z₂ + α53 * z₃
+        tmp5 = uprev + a51 * z₁ + a52 * z₂ + a53 * z₃ + a54 * z₄
+        z₅, W_fact, conv5 = _nlsolve_hybrid(
+            integ.alg, W_fact, f, mass_matrix, z₅_init, tmp5, γ, c5, t, dt, p, abstol, reltol, uprev
+        )
+        if !conv5
+            dt *= half
+            continue
+        end
 
-        @set! nlsolver.z = z₃
-        @set! nlsolver.tmp = uprev + a31 * z₁ + a32 * z₂
-        @set! nlsolver.c = c3
+        # Step 6
+        z₆_init = α61 * z₁ + α62 * z₂ + α63 * z₃
+        tmp6 = uprev + a61 * z₁ + a63 * z₃ + a64 * z₄ + a65 * z₅
+        z₆, W_fact, conv6 = _nlsolve_hybrid(
+            integ.alg, W_fact, f, mass_matrix, z₆_init, tmp6, γ, c6, t, dt, p, abstol, reltol, uprev
+        )
+        if !conv6
+            dt *= half
+            continue
+        end
 
-        nlsolver = nlsolve(nlsolver, integ)
-        z₃ = nlsolver.z
+        # Step 7
+        z₇_init = a61 * z₁ + a63 * z₃ + a64 * z₄ + a65 * z₅ + γ * z₆
+        tmp7 = uprev + a71 * z₁ + a73 * z₃ + a74 * z₄ + a75 * z₅ + a76 * z₆
+        z₇, W_fact, conv7 = _nlsolve_hybrid(
+            integ.alg, W_fact, f, mass_matrix, z₇_init, tmp7, γ, one(T), t, dt, p, abstol, reltol, uprev
+        )
+        if !conv7
+            dt *= half
+            continue
+        end
 
-        ################################## Solve Step 4
-
-        z₄ = α41 * z₁ + α42 * z₂ + α43 * z₃
-
-        @set! nlsolver.z = z₄
-        @set! nlsolver.tmp = uprev + a41 * z₁ + a42 * z₂ + a43 * z₃
-        @set! nlsolver.c = c4
-
-        nlsolver = nlsolve(nlsolver, integ)
-        z₄ = nlsolver.z
-
-        ################################## Solve Step 5
-
-        z₅ = α51 * z₁ + α52 * z₂ + α53 * z₃
-
-        @set! nlsolver.z = z₅
-        @set! nlsolver.tmp = uprev + a51 * z₁ + a52 * z₂ + a53 * z₃ + a54 * z₄
-        @set! nlsolver.c = c5
-
-        nlsolver = nlsolve(nlsolver, integ)
-        z₅ = nlsolver.z
-
-        ################################## Solve Step 6
-
-        z₆ = α61 * z₁ + α62 * z₂ + α63 * z₃
-
-        @set! nlsolver.z = z₆
-        @set! nlsolver.tmp = uprev + a61 * z₁ + a63 * z₃ + a64 * z₄ + a65 * z₅
-        @set! nlsolver.c = c6
-
-        nlsolver = nlsolve(nlsolver, integ)
-        z₆ = nlsolver.z
-
-        ################################## Solve Step 7
-
-        z₇ = a61 * z₁ + a63 * z₃ + a64 * z₄ + a65 * z₅ + γ * z₆
-
-        @set! nlsolver.z = z₇
-        @set! nlsolver.tmp = uprev + a71 * z₁ + a73 * z₃ + a74 * z₄ + a75 * z₅ + a76 * z₆
-        @set! nlsolver.c = one(nlsolver.c)
-
-        nlsolver = nlsolve(nlsolver, integ)
-        z₇ = nlsolver.z
-
-        u = nlsolver.tmp + γ * z₇
-
-        k2 = z₇ ./ dt
-
-        W_eval = nlsolver.W(nlsolver.tmp + nlsolver.γ * z₇, p, t + nlsolver.c * dt)
-
-        err = linear_solve(
-            W_eval,
-            btilde1 * z₁ + btilde3 * z₃ + btilde4 * z₄ + btilde5 * z₅ + btilde6 * z₆ +
-                btilde7 * z₇
+        u = tmp7 + γ * z₇
+        err = solve_factored(
+            W_fact,
+            _mul_mm(
+                mass_matrix,
+                btilde1 * z₁ + btilde3 * z₃ + btilde4 * z₄ + btilde5 * z₅ + btilde6 * z₆ +
+                    btilde7 * z₇,
+            ),
         )
 
-        tmp = (err) ./
-            (abstol .+ max.(abs.(uprev), abs.(u)) * reltol)
-        EEst = DiffEqBase.ODE_DEFAULT_NORM(tmp, t)
-
-        q11 = EEst^beta1
-        if iszero(EEst)
-            q = inv(qmax)
+        if use_fast_pi
+            err2 = _gpu_stiff_err2(err, uprev, u, abstol, reltol)
+            accepted, dtnew, next_log2_qold2 = _gpu_stiff_pi_control(
+                err2, dt, log2_qold2, beta1, beta2, qmax, qmin, gamma, qoldinit
+            )
+            if !accepted
+                dt = dtnew
+                continue
+            end
+            integ.qold = _gpu_exp2(T, 0.5f0 * next_log2_qold2)
         else
-            q = q11 / (qold^beta2)
+            tmp = err ./ (abstol .+ max.(abs.(uprev), abs.(u)) * reltol)
+            EEst = DiffEqBase.ODE_DEFAULT_NORM(tmp, t)
+            accepted, dtnew, next_qold = _stiff_pi_control_generic(
+                EEst, dt, qold, beta1, beta2, qmax, qmin, gamma, qoldinit
+            )
+            if !accepted
+                dt = dtnew
+                continue
+            end
+            integ.qold = next_qold
         end
 
-        if EEst > 1
-            dt = dt / min(inv(qmin), q11 / gamma)
-        else # EEst <= 1
-            q = max(inv(qmax), min(inv(qmin), q / gamma))
-            qold = max(EEst, qoldinit)
-            dtnew = dt / q #dtnew
-
-            @inbounds begin # Necessary for interpolation
-                integ.k1 = k1
-                integ.k2 = k2
-            end
-
-            integ.dt = dt
-            integ.qold = qold
-            integ.tprev = t
-            integ.u = u
-
-            if _tstop_in_step(integ, tf, T)
-                integ.t = integ.tstops[integ.tstops_idx]
-                if abs(integ.t - (t + dt)) > eps(integ.t)
-                    integ.u = integ(integ.t)
-                end
-                dt = integ.t - integ.tprev
-                integ.tstops_idx += 1
-            elseif integ.tdir * (tf - t - dt) < convert(T, 1.0f-14)
-                integ.t = tf
-            else
-                ##Advance the integrator
-                integ.t += dt
-            end
-            integ.dtnew = min(abs(dtnew), abs(_next_stop(integ, tf) - integ.t))
+        k2 = z₇ * inv(dt)
+        @inbounds begin # Necessary for interpolation
+            integ.k1 = k1
+            integ.k2 = k2
         end
+
+        integ.dt = dt
+        integ.tprev = t
+        integ.u = u
+
+        if _tstop_in_step(integ, tf, T)
+            integ.t = integ.tstops[integ.tstops_idx]
+            if abs(integ.t - (t + dt)) > eps(integ.t)
+                integ.u = integ(integ.t)
+            end
+            integ.tstops_idx += 1
+        elseif integ.tdir * (tf - t - dt) < dtmin
+            integ.t = tf
+        else
+            integ.t += dt
+        end
+        integ.dtnew = min(abs(dtnew), abs(_next_stop(integ, tf) - integ.t))
+        break
     end
 
     _, saved_in_cb = handle_callbacks!(integ, ts, us)
-
     return saved_in_cb
 end
