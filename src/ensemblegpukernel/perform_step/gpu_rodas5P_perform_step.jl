@@ -1,3 +1,80 @@
+@muladd @noinline function _rodas5p_stages(f, uprev, p, t, dt, tab, du0, J, dT)
+    @unpack a21, a31, a32, a41, a42, a43, a51, a52, a53, a54, a61, a62, a63, a64, a65,
+        C21, C31, C32, C41, C42, C43, C51, C52, C53, C54, C61,
+        C62, C63, C64, C65, C71, C72, C73, C74, C75, C76,
+        C81, C82, C83, C84, C85, C86, C87, γ, d1, d2, d3, d4, d5, c2, c3, c4, c5 = tab
+
+    inv_dt = inv(dt)
+    mass_matrix = f.mass_matrix
+    W_fact = factorize_W(J - mass_matrix * (inv_dt * inv(γ)))
+
+    k1 = solve_factored(W_fact, -(du0 + (dt * d1) * dT))
+    u = uprev + a21 * k1
+    du = f(u, p, t + c2 * dt)
+
+    k2 = solve_factored(W_fact, -(du + (dt * d2) * dT + inv_dt * _mul_mm(mass_matrix, C21 * k1)))
+    u = uprev + a31 * k1 + a32 * k2
+    du = f(u, p, t + c3 * dt)
+
+    k3 = solve_factored(
+        W_fact, -(du + (dt * d3) * dT + inv_dt * _mul_mm(mass_matrix, C31 * k1 + C32 * k2))
+    )
+    u = uprev + a41 * k1 + a42 * k2 + a43 * k3
+    du = f(u, p, t + c4 * dt)
+
+    k4 = solve_factored(
+        W_fact,
+        -(
+            du + (dt * d4) * dT +
+                inv_dt * _mul_mm(mass_matrix, C41 * k1 + C42 * k2 + C43 * k3)
+        ),
+    )
+    u = uprev + a51 * k1 + a52 * k2 + a53 * k3 + a54 * k4
+    du = f(u, p, t + c5 * dt)
+
+    k5 = solve_factored(
+        W_fact,
+        -(
+            du + (dt * d5) * dT +
+                inv_dt * _mul_mm(mass_matrix, C51 * k1 + C52 * k2 + C53 * k3 + C54 * k4)
+        ),
+    )
+    u = uprev + a61 * k1 + a62 * k2 + a63 * k3 + a64 * k4 + a65 * k5
+    du = f(u, p, t + dt)
+
+    k6 = solve_factored(
+        W_fact,
+        -(
+            du +
+                inv_dt * _mul_mm(mass_matrix, C61 * k1 + C62 * k2 + C63 * k3 + C64 * k4 + C65 * k5)
+        ),
+    )
+    u = u + k6
+    du = f(u, p, t + dt)
+
+    k7 = solve_factored(
+        W_fact,
+        -(
+            du + inv_dt * _mul_mm(
+                mass_matrix, C71 * k1 + C72 * k2 + C73 * k3 + C74 * k4 + C75 * k5 + C76 * k6
+            )
+        ),
+    )
+    u = u + k7
+    du = f(u, p, t + dt)
+
+    k8 = solve_factored(
+        W_fact,
+        -(
+            du + inv_dt * _mul_mm(
+                mass_matrix,
+                C81 * k1 + C82 * k2 + C83 * k3 + C84 * k4 + C85 * k5 + C86 * k6 + C87 * k7,
+            )
+        ),
+    )
+    return u + k8, k1, k2, k3, k4, k5, k6, k7, k8
+end
+
 @muladd @inline function step!(integ::GPURodas5PI{false, S, T}, ts, us) where {T, S}
     dt = integ.dt
     t = integ.t
@@ -5,10 +82,6 @@
     f = integ.f
     integ.uprev = integ.u
     uprev = integ.u
-    @unpack a21, a31, a32, a41, a42, a43, a51, a52, a53, a54, a61, a62, a63, a64, a65,
-        C21, C31, C32, C41, C42, C43, C51, C52, C53, C54, C61,
-        C62, C63, C64, C65, C71, C72, C73, C74, C75, C76,
-        C81, C82, C83, C84, C85, C86, C87, γ, d1, d2, d3, d4, d5, c2, c3, c4, c5 = integ.tab
 
     integ.tprev = t
     if integ.tstops !== nothing && integ.tstops_idx <= length(integ.tstops) &&
@@ -24,84 +97,10 @@
 
     du0, J = _value_and_jacobian(integ.alg, f, uprev, p, t)
     dT = _eval_tgrad(integ.alg, f, uprev, p, t, du0)
-
-    inv_dt = inv(dt)
-    mass_matrix = f.mass_matrix
-    W_fact = factorize_W(J - mass_matrix * (inv_dt * inv(γ)))
-
-    # Step 1
-    k1 = solve_factored(W_fact, -(du0 + (dt * d1) * dT))
-    u = uprev + a21 * k1
-    du = f(u, p, t + c2 * dt)
-
-    # Step 2
-    k2 = solve_factored(W_fact, -(du + (dt * d2) * dT + inv_dt * _mul_mm(mass_matrix, C21 * k1)))
-    u = uprev + a31 * k1 + a32 * k2
-    du = f(u, p, t + c3 * dt)
-
-    # Step 3
-    k3 = solve_factored(
-        W_fact, -(du + (dt * d3) * dT + inv_dt * _mul_mm(mass_matrix, C31 * k1 + C32 * k2))
+    u, k1, k2, k3, k4, k5, k6, k7, k8 = _rodas5p_stages(
+        f, uprev, p, t, dt, integ.tab, du0, J, dT
     )
-    u = uprev + a41 * k1 + a42 * k2 + a43 * k3
-    du = f(u, p, t + c4 * dt)
-
-    # Step 4
-    k4 = solve_factored(
-        W_fact,
-        -(
-            du + (dt * d4) * dT +
-                inv_dt * _mul_mm(mass_matrix, C41 * k1 + C42 * k2 + C43 * k3)
-        ),
-    )
-    u = uprev + a51 * k1 + a52 * k2 + a53 * k3 + a54 * k4
-    du = f(u, p, t + c5 * dt)
-
-    # Step 5
-    k5 = solve_factored(
-        W_fact,
-        -(
-            du + (dt * d5) * dT +
-                inv_dt * _mul_mm(mass_matrix, C51 * k1 + C52 * k2 + C53 * k3 + C54 * k4)
-        ),
-    )
-    u = uprev + a61 * k1 + a62 * k2 + a63 * k3 + a64 * k4 + a65 * k5
-    du = f(u, p, t + dt)
-
-    # Step 6
-    k6 = solve_factored(
-        W_fact,
-        -(
-            du +
-                inv_dt * _mul_mm(mass_matrix, C61 * k1 + C62 * k2 + C63 * k3 + C64 * k4 + C65 * k5)
-        ),
-    )
-    u = u + k6
-    du = f(u, p, t + dt)
-
-    # Step 7
-    k7 = solve_factored(
-        W_fact,
-        -(
-            du + inv_dt * _mul_mm(
-                mass_matrix, C71 * k1 + C72 * k2 + C73 * k3 + C74 * k4 + C75 * k5 + C76 * k6
-            )
-        ),
-    )
-    u = u + k7
-    du = f(u, p, t + dt)
-
-    # Step 8
-    k8 = solve_factored(
-        W_fact,
-        -(
-            du + inv_dt * _mul_mm(
-                mass_matrix,
-                C81 * k1 + C82 * k2 + C83 * k3 + C84 * k4 + C85 * k5 + C86 * k6 + C87 * k7,
-            )
-        ),
-    )
-    integ.u = u + k8
+    integ.u = u
 
     @inbounds begin # Necessary for interpolation
         @unpack h21, h22, h23, h24, h25, h26, h27, h28, h31, h32, h33, h34,
@@ -123,118 +122,36 @@ end
     beta1, beta2, qmax, qmin, gamma, qoldinit,
         _ = build_adaptive_controller_cache(integ.alg, T)
 
-    dt = integ.dtnew
     t = integ.t
     p = integ.p
     tf = integ.tf
+    dt, stop_gap = _adaptive_trial_dt(integ, tf, t)
     f = integ.f
     integ.uprev = integ.u
     uprev = integ.u
     abstol = integ.abstol
     reltol = integ.reltol
-    mass_matrix = f.mass_matrix
     integ.u_modified = false
-
-    @unpack a21, a31, a32, a41, a42, a43, a51, a52, a53, a54, a61, a62, a63, a64, a65,
-        C21, C31, C32, C41, C42, C43, C51, C52, C53, C54, C61,
-        C62, C63, C64, C65, C71, C72, C73, C74, C75, C76,
-        C81, C82, C83, C84, C85, C86, C87, γ, d1, d2, d3, d4, d5, c2, c3, c4, c5 = integ.tab
 
     # `uprev`, `p`, and `t` are invariant across rejected steps.
     du0, J = _value_and_jacobian(integ.alg, f, uprev, p, t)
     dT = _eval_tgrad(integ.alg, f, uprev, p, t, du0)
 
-    inv_γ = inv(γ)
     dtmin = T(1.0e-14)
     use_fast_pi = _use_fast_stiff_pi(S, T)
     log2_qold2 = use_fast_pi ? 2.0f0 * _gpu_log2_f32(integ.qold) : 0.0f0
     qold = integ.qold
+    at_stop_gap = true
 
     while true
-        if dt < dtmin
+        if _reject_adaptive_dt(dt, stop_gap, dtmin, at_stop_gap)
             integ.retcode = DiffEqBase.ReturnCode.DtLessThanMin
             return false
         end
 
-        inv_dt = inv(dt)
-        W_fact = factorize_W(J - mass_matrix * (inv_dt * inv_γ))
-
-        # Step 1
-        k1 = solve_factored(W_fact, -(du0 + (dt * d1) * dT))
-        u = uprev + a21 * k1
-        du = f(u, p, t + c2 * dt)
-
-        # Step 2
-        k2 = solve_factored(
-            W_fact, -(du + (dt * d2) * dT + inv_dt * _mul_mm(mass_matrix, C21 * k1))
+        u, k1, k2, k3, k4, k5, k6, k7, k8 = _rodas5p_stages(
+            f, uprev, p, t, dt, integ.tab, du0, J, dT
         )
-        u = uprev + a31 * k1 + a32 * k2
-        du = f(u, p, t + c3 * dt)
-
-        # Step 3
-        k3 = solve_factored(
-            W_fact,
-            -(du + (dt * d3) * dT + inv_dt * _mul_mm(mass_matrix, C31 * k1 + C32 * k2)),
-        )
-        u = uprev + a41 * k1 + a42 * k2 + a43 * k3
-        du = f(u, p, t + c4 * dt)
-
-        # Step 4
-        k4 = solve_factored(
-            W_fact,
-            -(
-                du + (dt * d4) * dT +
-                    inv_dt * _mul_mm(mass_matrix, C41 * k1 + C42 * k2 + C43 * k3)
-            ),
-        )
-        u = uprev + a51 * k1 + a52 * k2 + a53 * k3 + a54 * k4
-        du = f(u, p, t + c5 * dt)
-
-        # Step 5
-        k5 = solve_factored(
-            W_fact,
-            -(
-                du + (dt * d5) * dT +
-                    inv_dt * _mul_mm(mass_matrix, C51 * k1 + C52 * k2 + C53 * k3 + C54 * k4)
-            ),
-        )
-        u = uprev + a61 * k1 + a62 * k2 + a63 * k3 + a64 * k4 + a65 * k5
-        du = f(u, p, t + dt)
-
-        # Step 6
-        k6 = solve_factored(
-            W_fact,
-            -(
-                du +
-                    inv_dt * _mul_mm(mass_matrix, C61 * k1 + C62 * k2 + C63 * k3 + C64 * k4 + C65 * k5)
-            ),
-        )
-        u = u + k6
-        du = f(u, p, t + dt)
-
-        # Step 7
-        k7 = solve_factored(
-            W_fact,
-            -(
-                du + inv_dt * _mul_mm(
-                    mass_matrix, C71 * k1 + C72 * k2 + C73 * k3 + C74 * k4 + C75 * k5 + C76 * k6
-                )
-            ),
-        )
-        u = u + k7
-        du = f(u, p, t + dt)
-
-        # Step 8
-        k8 = solve_factored(
-            W_fact,
-            -(
-                du + inv_dt * _mul_mm(
-                    mass_matrix,
-                    C81 * k1 + C82 * k2 + C83 * k3 + C84 * k4 + C85 * k5 + C86 * k6 + C87 * k7,
-                )
-            ),
-        )
-        u = u + k8
 
         if use_fast_pi
             err2 = _gpu_stiff_err2(k8, uprev, u, abstol, reltol)
@@ -243,6 +160,7 @@ end
             )
             if !accepted
                 dt = dtnew
+                at_stop_gap = false
                 continue
             end
             integ.qold = _gpu_exp2(T, 0.5f0 * next_log2_qold2)
@@ -254,6 +172,7 @@ end
             )
             if !accepted
                 dt = dtnew
+                at_stop_gap = false
                 continue
             end
             integ.qold = next_qold
@@ -281,12 +200,14 @@ end
                 integ.u = integ(integ.t)
             end
             integ.tstops_idx += 1
-        elseif (tf - t - dt) < dtmin
+        elseif integ.tdir * (tf - t - dt) < dtmin
             integ.t = tf
         else
             integ.t += dt
         end
-        integ.dtnew = min(abs(dtnew), abs(_next_stop(integ, tf) - integ.t))
+        integ.dtnew = _adaptive_next_dtnew(
+            dtnew, integ.dt, dtmin, abs(_next_stop(integ, tf) - integ.t)
+        )
         break
     end
 

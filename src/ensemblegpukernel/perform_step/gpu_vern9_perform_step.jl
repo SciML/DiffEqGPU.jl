@@ -133,10 +133,10 @@ end
         T
     )
 
-    dt = integ.dtnew
     t = integ.t
     p = integ.p
     tf = integ.tf
+    dt, stop_gap = _adaptive_trial_dt(integ, tf, t)
 
     @unpack c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13, a0201, a0301, a0302,
         a0401, a0403, a0501, a0503, a0504, a0601, a0604, a0605, a0701, a0704, a0705, a0706,
@@ -165,9 +165,11 @@ end
     end
 
     EEst = convert(T, Inf)
+    at_stop_gap = true
 
     while EEst > convert(T, 1.0)
-        dt < convert(T, 1.0f-14) && error("dt<dtmin")
+        _reject_adaptive_dt(dt, stop_gap, convert(T, 1.0f-14), at_stop_gap) &&
+            error("dt<dtmin")
 
         k1 = f(uprev, p, t)
         a = dt * a0201
@@ -273,6 +275,7 @@ end
 
         if EEst > 1
             dt = dt / min(inv(qmin), q11 / gamma)
+            at_stop_gap = false
         else # EEst <= 1
             q = max(inv(qmax), min(inv(qmin), q / gamma))
             qold = max(EEst, qoldinit)
@@ -303,13 +306,15 @@ end
                 end
                 dt = integ.t - integ.tprev
                 integ.tstops_idx += 1
-            elseif (tf - t - dt) < convert(T, 1.0e-14)
+            elseif integ.tdir * (tf - t - dt) < convert(T, 1.0e-14)
                 integ.t = tf
             else
                 ##Advance the integrator
                 integ.t += dt
             end
-            integ.dtnew = min(abs(dtnew), abs(_next_stop(integ, tf) - integ.t))
+            integ.dtnew = _adaptive_next_dtnew(
+                dtnew, integ.dt, convert(T, 1.0f-14), abs(_next_stop(integ, tf) - integ.t)
+            )
         end
     end
     _, saved_in_cb = handle_callbacks!(integ, ts, us)

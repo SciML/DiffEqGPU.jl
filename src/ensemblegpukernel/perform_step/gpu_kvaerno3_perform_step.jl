@@ -57,10 +57,10 @@ end
     beta1, beta2, qmax, qmin, gamma, qoldinit,
         _ = build_adaptive_controller_cache(integ.alg, T)
 
-    dt = integ.dtnew
     t = integ.t
     p = integ.p
     tf = integ.tf
+    dt, stop_gap = _adaptive_trial_dt(integ, tf, t)
     f = integ.f
     integ.uprev = integ.u
     uprev = integ.u
@@ -80,9 +80,10 @@ end
     use_fast_pi = _use_fast_stiff_pi(S, T)
     log2_qold2 = use_fast_pi ? 2.0f0 * _gpu_log2_f32(integ.qold) : 0.0f0
     qold = integ.qold
+    at_stop_gap = true
 
     while true
-        if dt < dtmin
+        if _reject_adaptive_dt(dt, stop_gap, dtmin, at_stop_gap)
             integ.retcode = DiffEqBase.ReturnCode.DtLessThanMin
             return false
         end
@@ -134,6 +135,7 @@ end
             )
             if !accepted
                 dt = dtnew
+                at_stop_gap = false
                 continue
             end
             integ.qold = _gpu_exp2(T, 0.5f0 * next_log2_qold2)
@@ -145,6 +147,7 @@ end
             )
             if !accepted
                 dt = dtnew
+                at_stop_gap = false
                 continue
             end
             integ.qold = next_qold
@@ -166,12 +169,14 @@ end
                 integ.u = integ(integ.t)
             end
             integ.tstops_idx += 1
-        elseif (tf - t - dt) < dtmin
+        elseif integ.tdir * (tf - t - dt) < dtmin
             integ.t = tf
         else
             integ.t += dt
         end
-        integ.dtnew = min(abs(dtnew), abs(_next_stop(integ, tf) - integ.t))
+        integ.dtnew = _adaptive_next_dtnew(
+            dtnew, integ.dt, dtmin, abs(_next_stop(integ, tf) - integ.t)
+        )
         break
     end
 
