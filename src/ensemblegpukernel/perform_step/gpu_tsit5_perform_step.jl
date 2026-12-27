@@ -76,7 +76,7 @@ end
     t = integ.t
     p = integ.p
     tf = integ.tf
-    dt = integ.tdir * min(abs(integ.dtnew), abs(_next_stop(integ, tf) - t))
+    dt, stop_gap = _adaptive_trial_dt(integ, tf, t)
     a21, a31, a32, a41, a42, a43, a51, a52, a53, a54,
         a61, a62, a63, a64, a65, a71, a72, a73, a74, a75, a76 = integ.as
     btilde1, btilde2, btilde3, btilde4, btilde5, btilde6, btilde7 = integ.btildes
@@ -96,7 +96,7 @@ end
         @inbounds k1 = integ.k7
     end
 
-    if dt < T(1.0e-14)
+    if _reject_adaptive_dt(dt, stop_gap, T(1.0e-14), true)
         integ.retcode = DiffEqBase.ReturnCode.DtLessThanMin
         return false, false
     end
@@ -167,7 +167,9 @@ end
     else
         integ.t += dt
     end
-    integ.dtnew = min(abs(dtnew), abs(_next_stop(integ, tf) - integ.t))
+    integ.dtnew = _adaptive_next_dtnew(
+        dtnew, integ.dt, T(1.0e-14), abs(_next_stop(integ, tf) - integ.t)
+    )
     _, saved_in_cb = handle_callbacks!(integ, ts, us)
     return true, saved_in_cb
 end

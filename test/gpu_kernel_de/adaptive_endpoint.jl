@@ -154,3 +154,19 @@ end
         @test all(s -> isapprox(s.u[end], SVector(11.25f0, 11.25f0); rtol = 1.0f-6), sol.u)
     end
 end
+
+@testset "Adaptive first tstop below dtmin ($(nameof(typeof(alg))), $stop)" for
+    alg in ADAPTIVE_ALGS, stop in (2.0^-48, 2.0^-54)
+    condition(u, t, integrator) = t == stop
+    affect!(integrator) = (integrator.u += SVector(1.0))
+    cb = DiscreteCallback(condition, affect!; save_positions = (false, false))
+    prob = ODEProblem{false}((u, p, t) -> SVector(1.0), SVector(0.0), (0.0, 0.25))
+    sol = solve(
+        EnsembleProblem(prob; safetycopy = false), alg, EnsembleGPUKernel(KernelAbstractions.CPU(), 0.0);
+        trajectories = 2, adaptive = true, dt = 0.125, tstops = [stop],
+        callback = cb, merge_callbacks = true, save_everystep = false
+    )
+    @test all(s -> s.retcode == SciMLBase.ReturnCode.Success, sol.u)
+    @test all(s -> s.t[end] == 0.25, sol.u)
+    @test all(s -> isapprox(s.u[end], SVector(1.25); atol = 16 * eps(Float64)), sol.u)
+end

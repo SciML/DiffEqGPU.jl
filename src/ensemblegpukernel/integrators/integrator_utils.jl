@@ -134,6 +134,22 @@ end
     return tf
 end
 
+@inline function _adaptive_trial_dt(integ, tf, t)
+    gap = abs(_next_stop(integ, tf) - t)
+    return integ.tdir * min(abs(integ.dtnew), gap), gap
+end
+
+@inline function _reject_adaptive_dt(dt, gap, dtmin, at_stop_gap)
+    dt < dtmin || return false
+    return !(at_stop_gap && dt > zero(dt) && abs(dt) == gap)
+end
+
+@inline function _adaptive_next_dtnew(dtnew, dt, dtmin, next_gap)
+    proposed = abs(dtnew)
+    abs(dt) < dtmin && (proposed = max(proposed, dtmin))
+    return min(proposed, next_gap)
+end
+
 # A step that ends at a tstop marks it as reached. When a callback then moves `t` back to
 # before that tstop, make it pending again and keep the next adaptive step from passing it.
 @inline function _restore_tstop_after_t!(integ)
