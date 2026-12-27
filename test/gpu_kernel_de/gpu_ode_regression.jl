@@ -153,3 +153,50 @@ end
         overshoot_sol.u[1].u[end], SVector(1.0f0); atol = 2eps(Float32), rtol = 0
     )
 end
+
+@testset "Vern7/Vern9 stage counts and DtLessThanMin ($T)" for T in (Float32, Float64)
+    for (alg, fixed_stages, adaptive_stages) in ((GPUVern7(), 9, 10), (GPUVern9(), 15, 16))
+        calls = Ref(0)
+        harm_count(u, p, t) = (calls[] += 1; SVector(u[2], -u[1]))
+        u0_t = SVector{2, T}(one(T), zero(T))
+
+        # Fixed-step skips the error-estimator-only stage (k10 for Vern7, k16 for Vern9).
+        integ_f = DiffEqGPU.init(
+            alg, harm_count, false, u0_t, zero(T), T(0.05), nothing, nothing,
+            CallbackSet(nothing), false, nothing
+        )
+        calls[] = 0
+        DiffEqGPU.step!(integ_f, nothing, nothing)
+        @test calls[] == fixed_stages
+
+        # Adaptive computes k1 once per step (not twice on first step, not per rejection).
+        integ_a = DiffEqGPU.init(
+            alg, harm_count, false, u0_t, zero(T), one(T), T(0.05), nothing,
+            T(1.0e-5), T(1.0e-5), DiffEqGPU.diffeqgpunorm, nothing,
+            CallbackSet(nothing), nothing
+        )
+        calls[] = 0
+        DiffEqGPU.step!(integ_a, nothing, nothing)
+        @test calls[] == adaptive_stages
+
+        # Force rejections with a large initial dt; k1 is evaluated once and each attempt adds `fixed_stages` calls.
+        integ_r = DiffEqGPU.init(
+            alg, harm_count, false, u0_t, zero(T), T(10), T(10), nothing,
+            T(1.0e-6), T(1.0e-6), DiffEqGPU.diffeqgpunorm, nothing,
+            CallbackSet(nothing), nothing
+        )
+        calls[] = 0
+        DiffEqGPU.step!(integ_r, nothing, nothing)
+        @test calls[] > adaptive_stages
+        @test (calls[] - 1) % fixed_stages == 0
+
+        # dt < dtmin sets DtLessThanMin without throwing.
+        integ_min = DiffEqGPU.init(
+            alg, harm_count, false, u0_t, zero(T), one(T), T(1.0e-15), nothing,
+            T(1.0e-6), T(1.0e-6), DiffEqGPU.diffeqgpunorm, nothing,
+            CallbackSet(nothing), nothing
+        )
+        DiffEqGPU.step!(integ_min, nothing, nothing)
+        @test integ_min.retcode == SciMLBase.ReturnCode.DtLessThanMin
+    end
+end

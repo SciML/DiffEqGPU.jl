@@ -43,7 +43,7 @@ end
 
 @inline _step_qold_factor(alg, qold, beta2) = _step_controller_pow(qold, beta2)
 @inline _step_qold_factor(
-    ::GPUTsit5, qold::T, beta2::T
+    ::Union{GPUTsit5, GPUVern7, GPUVern9}, qold::T, beta2::T
 ) where {T <: Union{Float16, Float32, Float64}} = fastpower(qold, beta2)
 @inline _step_qold_factor(::GPUTsit5IController, qold, beta2) = one(qold)
 

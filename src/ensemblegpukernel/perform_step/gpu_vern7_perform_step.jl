@@ -4,17 +4,15 @@
     p = integ.p
     @unpack c2, c3, c4, c5, c6, c7, c8, a021, a031, a032, a041, a043, a051, a053, a054,
         a061, a063, a064, a065, a071, a073, a074, a075, a076, a081, a083, a084,
-        a085, a086, a087, a091, a093, a094, a095, a096, a097, a098, a101, a103,
-        a104, a105, a106, a107, b1, b4, b5, b6, b7, b8, b9 = integ.tab
+        a085, a086, a087, a091, a093, a094, a095, a096, a097, a098,
+        b1, b4, b5, b6, b7, b8, b9 = integ.tab
 
-    tmp = integ.tmp
     f = integ.f
     integ.uprev = integ.u
     uprev = integ.u
 
     integ.tprev = t
     saved_in_cb = false
-    adv_integ = true
     ## Check if tstops are within the range of time-series
     if integ.tstops !== nothing && integ.tstops_idx <= length(integ.tstops) &&
             (integ.tstops[integ.tstops_idx] - integ.t - integ.dt - 100 * eps(T) < 0)
@@ -48,25 +46,19 @@
     g9 = uprev +
         dt *
         (a091 * k1 + a093 * k3 + a094 * k4 + a095 * k5 + a096 * k6 + a097 * k7 + a098 * k8)
-    g10 = uprev +
-        dt * (a101 * k1 + a103 * k3 + a104 * k4 + a105 * k5 + a106 * k6 + a107 * k7)
     k9 = f(g9, p, t + dt)
-    k10 = f(g10, p, t + dt)
 
     integ.u = uprev +
         dt * (b1 * k1 + b4 * k4 + b5 * k5 + b6 * k6 + b7 * k7 + b8 * k8 + b9 * k9)
 
     @inbounds begin # Necessary for interpolation
         integ.k1 = k1
-        integ.k2 = k2
-        integ.k3 = k3
         integ.k4 = k4
         integ.k5 = k5
         integ.k6 = k6
         integ.k7 = k7
         integ.k8 = k8
         integ.k9 = k9
-        integ.k10 = k10
     end
 
     _, saved_in_cb = handle_callbacks!(integ, ts, us)
@@ -92,9 +84,8 @@ end
         a061, a063, a064, a065, a071, a073, a074, a075, a076, a081, a083, a084,
         a085, a086, a087, a091, a093, a094, a095, a096, a097, a098, a101, a103,
         a104, a105, a106, a107, b1, b4, b5, b6, b7, b8, b9, btilde1, btilde4,
-        btilde5, btilde6, btilde7, btilde8, btilde9, btilde10, extra, interp = integ.tab
+        btilde5, btilde6, btilde7, btilde8, btilde9, btilde10 = integ.tab
 
-    tmp = integ.tmp
     f = integ.f
     integ.uprev = integ.u
     uprev = integ.u
@@ -102,20 +93,17 @@ end
     qold = integ.qold
     abstol = integ.abstol
     reltol = integ.reltol
+    integ.u_modified = false
 
-    if integ.u_modified
-        k1 = f(uprev, p, t)
-        integ.u_modified = false
-    else
-        @inbounds k1 = integ.k1
+    if dt < T(1.0e-14)
+        integ.retcode = DiffEqBase.ReturnCode.DtLessThanMin
+        return false
     end
 
-    EEst = convert(T, Inf)
+    # Vern7 is not FSAL; k1 depends only on (uprev, p, t) so hoist it out of the reject loop.
+    k1 = f(uprev, p, t)
 
-    while EEst > convert(T, 1.0)
-        dt < convert(T, 1.0f-14) && error("dt<dtmin")
-
-        k1 = f(uprev, p, t)
+    while true
         a = dt * a021
         k2 = f(uprev + a * k1, p, t + c2 * dt)
         k3 = f(uprev + dt * (a031 * k1 + a032 * k2), p, t + c3 * dt)
@@ -141,45 +129,46 @@ end
         g10 = uprev +
             dt * (a101 * k1 + a103 * k3 + a104 * k4 + a105 * k5 + a106 * k6 + a107 * k7)
         k9 = f(g9, p, t + dt)
-        k10 = f(g10, p, t + dt)
 
         u = uprev +
             dt * (b1 * k1 + b4 * k4 + b5 * k5 + b6 * k6 + b7 * k7 + b8 * k8 + b9 * k9)
 
-        tmp = dt *
-            (
-            btilde1 * k1 + btilde4 * k4 + btilde5 * k5 + btilde6 * k6 + btilde7 * k7 +
-                btilde8 * k8 + btilde9 * k9 + btilde10 * k10
-        )
+        err_pre = btilde1 * k1 + btilde4 * k4 + btilde5 * k5 + btilde6 * k6 + btilde7 * k7 +
+            btilde8 * k8 + btilde9 * k9
+        k10 = f(g10, p, t + dt)
 
+        tmp = dt * (err_pre + btilde10 * k10)
         tmp = tmp ./ (abstol .+ max.(abs.(uprev), abs.(u)) * reltol)
         EEst = DiffEqBase.ODE_DEFAULT_NORM(tmp, t)
 
-        q11 = _controller_pow(EEst, beta1)
-        if iszero(EEst)
-            q = inv(qmax)
-        else
-            q = q11 / _controller_pow(qold, beta2)
-        end
+        inv_q11 = _step_controller_pow(EEst, -beta1)
 
         if EEst > 1
-            dt = dt / min(inv(qmin), q11 / gamma)
+            dt = dt * max(qmin, gamma * inv_q11)
+            if dt < T(1.0e-14)
+                integ.dtnew = dt
+                integ.retcode = DiffEqBase.ReturnCode.DtLessThanMin
+                return false
+            end
         else # EEst <= 1
-            q = max(inv(qmax), min(inv(qmin), q / gamma))
+            if iszero(EEst)
+                fac = min(qmax, gamma * qmax)
+            else
+                fac = max(
+                    qmin, min(qmax, gamma * inv_q11 * _step_qold_factor(integ.alg, qold, beta2))
+                )
+            end
             qold = max(EEst, qoldinit)
-            dtnew = dt / q #dtnew
+            dtnew = dt * fac
 
             @inbounds begin # Necessary for interpolation
                 integ.k1 = k1
-                integ.k2 = k2
-                integ.k3 = k3
                 integ.k4 = k4
                 integ.k5 = k5
                 integ.k6 = k6
                 integ.k7 = k7
                 integ.k8 = k8
                 integ.k9 = k9
-                integ.k10 = k10
             end
 
             integ.dt = dt
@@ -201,6 +190,7 @@ end
                 integ.t += dt
             end
             integ.dtnew = min(abs(dtnew), abs(_next_stop(integ, tf) - integ.t))
+            break
         end
     end
     _, saved_in_cb = handle_callbacks!(integ, ts, us)
