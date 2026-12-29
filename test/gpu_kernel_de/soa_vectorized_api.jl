@@ -83,12 +83,12 @@ end
         soa_backend,
         [
             DiffEqGPU.make_prob_compatible(
-                    remake(
-                        prob3;
-                        u0 = SVector{3, T}(u0_row[1], u0_row[2], u0_row[3]),
-                        p = SVector{3, T}(p3_mat[i, 1], p3_mat[i, 2], p3_mat[i, 3])
-                    )
-                ) for (i, u0_row) in enumerate(eachrow(Array(u0s_mat)))
+                remake(
+                    prob3;
+                    u0 = SVector{3, T}(u0_row[1], u0_row[2], u0_row[3]),
+                    p = SVector{3, T}(p3_mat[i, 1], p3_mat[i, 2], p3_mat[i, 3])
+                )
+            ) for (i, u0_row) in enumerate(eachrow(Array(u0s_mat)))
         ]
     )
     ps3_dev = adapt(soa_backend, p3_mat)
