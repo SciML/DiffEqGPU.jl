@@ -105,6 +105,68 @@ end
     @test sol.u[1].u[end] ≈ SA[1.0f0, 1.0f0] atol = 1.0f-5
 end
 
+dae_rhs(u, p, t) = SA[1.0f0, u[1] - u[2]]
+dae_prob(mm) = ODEProblem{false}(
+    ODEFunction{false}(dae_rhs, mass_matrix = mm), SA[0.0f0, 0.0f0], (0.0f0, 1.0f0)
+)
+dae_mm = SA[1.0f0 0.0f0; 0.0f0 0.0f0]
+
+@testset "GPURodas3 rejects dense output with any singular mass matrix" begin
+    singular_mms = (
+        0.0f0 * I, SA[1.0f0 1.0f0; 1.0f0 1.0f0], SA[1.0f0 0.0f0; 1.0f0 0.0f0],
+        Diagonal(SA[1.0f0, 0.0f0]),
+    )
+    for mm in singular_mms, adaptive in (false, true)
+        ensemble = EnsembleProblem(dae_prob(mm), safetycopy = false)
+        @test_throws ArgumentError solve(
+            ensemble, GPURodas3(), EnsembleGPUKernel(backend);
+            trajectories = 2, adaptive, dt = 0.5f0, saveat = [0.125f0, 1.0f0]
+        )
+    end
+end
+
+@testset "GPURodas3 checks the mass matrix of every trajectory" begin
+    full = SA[1.0f0 0.0f0; 0.0f0 1.0f0]
+    function mixed(mm2)
+        return EnsembleProblem(
+            dae_prob(full),
+            prob_func = (prob, ctx) -> ctx.sim_id == 2 ?
+                remake(prob, f = ODEFunction{false}(dae_rhs, mass_matrix = mm2)) : prob,
+            safetycopy = false
+        )
+    end
+    for adaptive in (false, true)
+        @test_throws ArgumentError solve(
+            mixed(dae_mm), GPURodas3(), EnsembleGPUKernel(backend);
+            trajectories = 2, adaptive, dt = 0.5f0, saveat = [0.125f0]
+        )
+        sol = solve(
+            mixed(2 * full), GPURodas3(), EnsembleGPUKernel(backend);
+            trajectories = 2, adaptive, dt = 0.5f0, saveat = [1.0f0]
+        )
+        @test sol.u[2].u[1][1] ≈ 0.5f0 atol = 1.0f-4
+    end
+end
+
+# A last step that crosses `tf` has to end there: an interpolant cannot give the algebraic
+# variables.
+@testset "GPURodas3 fixed-step DAE endpoint" for dt in (0.3f0, 0.375f0)
+    for mm in (dae_mm, SA[2.0f0 0.0f0; 0.0f0 0.0f0])
+        ensemble = EnsembleProblem(
+            ODEProblem{false}(
+                ODEFunction{false}((u, p, t) -> SA[mm[1] * 1.0f0, u[1] - u[2]], mass_matrix = mm),
+                SA[0.0f0, 0.0f0], (0.0f0, 1.0f0)
+            ), safetycopy = false
+        )
+        sol = solve(
+            ensemble, GPURodas3(), EnsembleGPUKernel(backend);
+            trajectories = 2, adaptive = false, dt, save_everystep = false
+        )
+        @test sol.u[1].t[end] == 1.0f0
+        @test sol.u[1].u[end] ≈ SA[1.0f0, 1.0f0] atol = 1.0f-5
+    end
+end
+
 # A fixed step that is shortened by a tstop interpolates with the shortened length, and a
 # step that overshoots `tf` is interpolated back to it.
 @testset "$(nameof(typeof(alg))) fixed-step tstops and endpoint" for alg in algs

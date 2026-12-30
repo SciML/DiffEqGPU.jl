@@ -482,6 +482,7 @@ mutable struct GPURodas3Integrator{IIP, S, T, ST, P, F, TS, CB, TabType, AlgType
     tprev::T
     t::T
     t0::T
+    tf::T
     dt::T
     dtstep::T
     tdir::T
@@ -529,6 +530,7 @@ const GPURodas3I = GPURodas3Integrator
         copy(u0), t0,
         t0,
         t0,
+        typemax(T),
         dt, dt,
         sign(dt), p,
         true,

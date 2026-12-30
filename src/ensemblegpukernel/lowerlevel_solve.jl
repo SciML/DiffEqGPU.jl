@@ -92,7 +92,7 @@ function vectorized_solve(
     backend = maybe_prefer_blocks(backend)
 
     prob = convert(ImmutableODEProblem, prob)
-    _check_dense_output_support(alg, prob, saveat, tstops, callback)
+    _check_dense_output_support(alg, probs, prob, saveat, tstops, callback)
     dt = convert(eltype(prob.tspan), dt)
     saveat_converted = nothing
 
@@ -330,7 +330,7 @@ function vectorized_asolve(
     end
 
     prob = convert(ImmutableODEProblem, prob)
-    _check_dense_output_support(alg, prob, saveat, tstops, callback)
+    _check_dense_output_support(alg, probs, prob, saveat, tstops, callback)
     dt = convert(eltype(prob.tspan), dt)
 
     if saveat_converted === nothing
@@ -499,7 +499,7 @@ function vectorized_solve(
     backend = maybe_prefer_blocks(backend)
 
     prob = convert(ImmutableODEProblem, prob)
-    _check_dense_output_support(alg, prob, saveat, tstops, callback)
+    _check_dense_output_support(alg, nothing, prob, saveat, tstops, callback)
     dt = convert(eltype(prob.tspan), dt)
     saveat_converted = nothing
     endpoint_only = saveat === nothing && !save_everystep && !save_start
@@ -617,7 +617,7 @@ function vectorized_asolve(
     end
 
     prob = convert(ImmutableODEProblem, prob)
-    _check_dense_output_support(alg, prob, saveat, tstops, callback)
+    _check_dense_output_support(alg, nothing, prob, saveat, tstops, callback)
     dt = convert(eltype(prob.tspan), dt)
     endpoint_only = saveat_converted === nothing && !save_everystep && !save_start
 

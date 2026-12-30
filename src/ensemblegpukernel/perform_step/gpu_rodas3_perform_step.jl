@@ -1,40 +1,65 @@
-# Algebraic equations are the zero rows of the mass matrix.
-@inline _has_algebraic_rows(::LinearAlgebra.UniformScaling) = false
-@inline function _has_algebraic_rows(mm::StaticMatrix{N, N}) where {N}
-    return any(ntuple(i -> all(iszero, ntuple(j -> @inbounds(mm[i, j]), Val(N))), Val(N)))
-end
-_has_algebraic_rows(mm::AbstractMatrix) = any(i -> all(iszero, view(mm, i, :)), axes(mm, 1))
+# A singular mass matrix has algebraic equations, whose endpoint derivatives `M⁻¹ f` do
+# not exist.
+_singular_mass_matrix(mm::LinearAlgebra.UniformScaling) = iszero(mm.λ)
+_singular_mass_matrix(mm::LinearAlgebra.Diagonal) = any(iszero, mm.diag)
+_singular_mass_matrix(mm::AbstractMatrix) = !LinearAlgebra.issuccess(LinearAlgebra.lu(mm; check = false))
 
-# Endpoint derivatives `M⁻¹ f` for the Hermite dense output. They do not exist for
-# algebraic equations, which `_check_dense_output_support` keeps from using them.
-@inline _mass_matrix_slope(mm::LinearAlgebra.UniformScaling, F) = mm.λ == true ? F : F / mm.λ
-@inline function _mass_matrix_slope(mm::StaticMatrix, F)
-    _has_algebraic_rows(mm) && return F
-    return solve_factored(factorize_W(mm), F)
-end
+_requests_saveat(::Nothing) = false
+_requests_saveat(::Number) = true
+_requests_saveat(saveat) = !isempty(saveat)
 
 function _requests_dense_output(saveat, tstops, callback)
-    saveat !== nothing && !isempty(saveat) && return true
+    _requests_saveat(saveat) && return true
     tstops !== nothing && !isempty(tstops) && return true
     return callback !== nothing && hasproperty(callback, :continuous_callbacks) &&
         !isempty(callback.continuous_callbacks)
 end
 
-_check_dense_output_support(alg, prob, saveat, tstops, callback) = nothing
+_check_dense_output_support(alg, probs, prob, saveat, tstops, callback) = nothing
 
-# `GPURodas3` has no dense output that is consistent with algebraic equations.
-function _check_dense_output_support(::GPURodas3, prob, saveat, tstops, callback)
+# `GPURodas3` has no dense output that is consistent with algebraic equations. `probs`
+# holds the prepared trajectories when they are on the host, as `prob_func` can change a
+# trajectory's mass matrix.
+function _check_dense_output_support(::GPURodas3, probs, prob, saveat, tstops, callback)
     saveat = something(saveat, get(prob.kwargs, :saveat, nothing), Some(nothing))
-    if _has_algebraic_rows(prob.f.mass_matrix) &&
-            _requests_dense_output(saveat, tstops, callback)
-        throw(
-            ArgumentError(
-                "GPURodas3 has no dense output for problems with algebraic equations. " *
-                    "Use GPURodas4, GPURodas42 or GPURodas5P with saveat, tstops or continuous callbacks."
-            )
-        )
+    _requests_dense_output(saveat, tstops, callback) || return nothing
+    singular = _singular_mass_matrix(prob.f.mass_matrix)
+    if !singular && probs isa Array
+        last_mm = prob.f.mass_matrix
+        for p in probs
+            mm = p.f.mass_matrix
+            mm === last_mm && continue
+            last_mm = mm
+            if _singular_mass_matrix(mm)
+                singular = true
+                break
+            end
+        end
     end
+    singular && throw(
+        ArgumentError(
+            "GPURodas3 has no dense output for problems with a singular mass matrix " *
+                "(algebraic equations). Use GPURodas4, GPURodas42 or GPURodas5P with " *
+                "saveat, tstops or continuous callbacks."
+        )
+    )
     return nothing
+end
+
+@inline _mass_matrix_slope(mm::LinearAlgebra.UniformScaling, F) = mm.λ == true ? F : F / mm.λ
+@inline _mass_matrix_slope(mm::StaticMatrix, F) = solve_factored(factorize_W(mm), F)
+
+# The Hermite dense output takes the endpoint derivatives `M⁻¹ f`, which are formed here
+# rather than in every step.
+@inline @muladd function _ode_interpolant(
+        Θ, dt, y₀, integ::Union{GPURodas3I, GPUARodas3I}
+    )
+    mm = integ.f.mass_matrix
+    k1 = _mass_matrix_slope(mm, integ.k1)
+    k2 = _mass_matrix_slope(mm, integ.k2)
+    y₁ = integ.u
+    return (1 - Θ) * y₀ + Θ * y₁ +
+        Θ * (Θ - 1) * ((1 - 2Θ) * (y₁ - y₀) + (Θ - 1) * dt * k1 + Θ * dt * k2)
 end
 
 @muladd @inline function step!(integ::GPURodas3I{false, S, T}, ts, us) where {T, S}
@@ -53,6 +78,9 @@ end
         integ.t = integ.tstops[integ.tstops_idx]
         dt = integ.t - integ.tprev
         integ.tstops_idx += 1
+    elseif integ.t + dt >= integ.tf - 100 * eps(T)
+        integ.t = integ.tf
+        dt = integ.t - integ.tprev
     else
         integ.t += dt
     end
@@ -91,8 +119,8 @@ end
     integ.u = u + k4
 
     @inbounds begin # Necessary for interpolation
-        integ.k1 = _mass_matrix_slope(mass_matrix, du0)
-        integ.k2 = _mass_matrix_slope(mass_matrix, f(integ.u, p, t + dt))
+        integ.k1 = du0
+        integ.k2 = f(integ.u, p, t + dt)
     end
 
     _, saved_in_cb = handle_callbacks!(integ, ts, us)
@@ -193,8 +221,8 @@ end
         end
 
         @inbounds begin # Necessary for interpolation
-            integ.k1 = _mass_matrix_slope(mass_matrix, du0)
-            integ.k2 = _mass_matrix_slope(mass_matrix, f(u, p, t + dt))
+            integ.k1 = du0
+            integ.k2 = f(u, p, t + dt)
         end
 
         integ.dt = dt

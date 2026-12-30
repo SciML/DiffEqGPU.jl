@@ -527,6 +527,11 @@ function batch_solve_up_kernel(
         )...
     )
 
+    _check_dense_output_support(
+        alg, adapted_probs, ensembleprob.prob, get(kwargs, :saveat, nothing),
+        get(kwargs, :tstops, nothing), _callback
+    )
+
     dev = ensemblealg.dev
     probs = _kernel_transfer(dev, adapted_probs)
 
