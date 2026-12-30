@@ -24,7 +24,7 @@ cb = CallbackSet(event, at_tstop)
 tstops = [1.05, 1.6]
 
 algs = (
-    GPUTsit5(), GPUVern7(), GPUVern9(), GPURosenbrock23(), GPURodas4(), GPURodas5P(),
+    GPUTsit5(), GPUVern7(), GPUVern9(), GPURosenbrock23(), GPURodas3(), GPURodas4(), GPURodas42(), GPURodas5P(),
     GPUKvaerno3(), GPUKvaerno5(),
 )
 

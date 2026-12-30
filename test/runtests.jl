@@ -74,6 +74,9 @@ end
 @time @safetestset "GPU Kernelized Stiff ODE Regression" begin
     include("gpu_kernel_de/stiff_ode/gpu_ode_regression.jl")
 end
+@time @safetestset "GPU Kernelized Rodas3 and Rodas42" begin
+    include("gpu_kernel_de/stiff_ode/gpu_ode_rodas3_rodas42.jl")
+end
 @time @safetestset "GPU Kernelized Stiff ODE DiscreteCallback" begin
     include("gpu_kernel_de/stiff_ode/gpu_ode_discrete_callbacks.jl")
 end

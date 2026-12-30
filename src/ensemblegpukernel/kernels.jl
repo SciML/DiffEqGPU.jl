@@ -85,6 +85,10 @@ end
 @inline _soa_uview(_us::AbstractArray{<:Any, 3}, i, ::SArray{S, <:Any, <:Any, D}) where {S, D} =
     _SoAStateSeriesView{typeof(_us), D}(_us, i)
 
+# Fixed-step integrators that have to end their last step at `tf` take it here.
+@inline _set_fixed_endpoint!(integ, tf) = nothing
+@inline _set_fixed_endpoint!(integ::GPURodas3I, tf) = (integ.tf = tf; nothing)
+
 @muladd @inline function _run_ode_solve!(
         prob, u0_raw, p_raw, alg, us, ts, dt, callback, tstops, saveat,
         ::Val{save_everystep}, ::Val{save_start}
@@ -110,6 +114,7 @@ end
             callback, save_everystep, saveat
         )
         tspan = prob.tspan
+        _set_fixed_endpoint!(integ, tspan[2])
 
         integ.cur_t = 0
         if saveat !== nothing

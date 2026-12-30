@@ -25,7 +25,7 @@ exact = [SVector(40.0, -10.0), SVector(25.0, -20.0), SVector(40.0, 10.0)]
 
 @testset "saveat before an event in the same step" begin
     algs = (
-        GPUTsit5(), GPUVern7(), GPUVern9(), GPURosenbrock23(), GPURodas4(), GPURodas5P(),
+        GPUTsit5(), GPUVern7(), GPUVern9(), GPURosenbrock23(), GPURodas3(), GPURodas4(), GPURodas42(), GPURodas5P(),
         GPUKvaerno3(), GPUKvaerno5(),
     )
     @testset "$(nameof(typeof(alg))), adaptive = $adaptive" for alg in algs,

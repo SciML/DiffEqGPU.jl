@@ -38,7 +38,7 @@ function condition(u, t, integrator)
     return u[1]
 end
 
-algs = [GPURosenbrock23(), GPURodas4()]
+algs = [GPURosenbrock23(), GPURodas3(), GPURodas4(), GPURodas42()]
 
 for alg in algs
     @info typeof(alg)
