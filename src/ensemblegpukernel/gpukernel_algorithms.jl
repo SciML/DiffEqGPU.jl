@@ -152,9 +152,10 @@ A `GPURodas3` algorithm selector.
 # Throws
 
 `solve` throws when the problem does not provide GPU-compatible derivative information.
-It also throws when a mass matrix with algebraic equations (zero rows) is combined with
+It also throws when a singular mass matrix (algebraic equations) is combined with
 `saveat`, `tstops` or continuous callbacks, because `GPURodas3` has no dense output for
-them. Use `GPURodas4`, `GPURodas42` or `GPURodas5P` for those problems.
+them. Use `GPURodas4`, `GPURodas42` or `GPURodas5P` for those problems. A fixed last step
+that would cross the end of `tspan` is shortened to end there.
 """
 struct GPURodas3{AD} <: GPUODEImplicitAlgorithm{AD} end
 
