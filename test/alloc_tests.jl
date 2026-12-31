@@ -57,6 +57,15 @@ end
         end
     end
 
+    @testset "Static value and Jacobian do not allocate" begin
+        residual(u) = SA[2u[1] + 3u[2], 5u[1] + 7u[2]]
+        u = SA[1.0f0, 2.0f0]
+        value, jacobian = @inferred DiffEqGPU._static_value_and_jacobian(residual, u)
+        @test value == SA[8.0f0, 19.0f0]
+        @test jacobian == SA[2.0f0 3.0f0; 5.0f0 7.0f0]
+        @test isempty(check_allocs(DiffEqGPU._static_value_and_jacobian, Tuple{typeof(residual), typeof(u)}))
+    end
+
     @testset "User-defined function should not allocate with SVector" begin
         u = @SVector [1.0f0, 0.0f0, 0.0f0]
         p = @SVector [10.0f0, 28.0f0, 8.0f0 / 3.0f0]
