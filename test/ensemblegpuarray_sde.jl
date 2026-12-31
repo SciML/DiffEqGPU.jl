@@ -18,7 +18,7 @@ u0 = Float32[1.0; 0.0; 0.0]
 tspan = (0.0f0, 10.0f0)
 p = (10.0f0, 28.0f0, 8 / 3.0f0)
 prob = SDEProblem(lorenz, multiplicative_noise, u0, tspan, p)
-const pre_p = [rand(Float32, 3) for i in 1:10]
+const pre_p = [[(i + j) / 16.0f0 for j in 1:3] for i in 1:10]
 prob_func = (prob, ctx) -> remake(prob, p = pre_p[ctx.sim_id] .* p)
 monteprob = EnsembleProblem(prob; prob_func)
 
