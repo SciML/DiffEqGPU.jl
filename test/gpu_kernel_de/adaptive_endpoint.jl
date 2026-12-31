@@ -99,13 +99,10 @@ end
         tstops = Float32[0.875], abstol = 1.0f-9, reltol = 1.0f-6, save_everystep = false
     )
     @test all(s -> s.t[end] == tf, sol.u)
-    # Stopping at the tstop goes through the dense output, which for Float32 Vern7
-    # is ~60 ulps off even for u' = 1: https://github.com/SciML/DiffEqGPU.jl/issues/554
-    if alg isa GPUVern7
-        @test all(s -> all(isfinite, s.u[end]), sol.u)
-    else
-        @test all(s -> isapprox(s.u[end], SVector(1.25f0, 1.25f0); rtol = 1.0f-6), sol.u)
-    end
+    # Stopping at the tstop goes through the dense output, which for a constant
+    # right-hand side is exact up to rounding (see the Vern7 interpolant fix for
+    # https://github.com/SciML/DiffEqGPU.jl/issues/554).
+    @test all(s -> isapprox(s.u[end], SVector(1.25f0, 1.25f0); rtol = 1.0f-6), sol.u)
 end
 
 # After landing on the first stop, the next proposed step reaches `tf`; the
@@ -146,11 +143,7 @@ end
         abstol = 1.0f-9, reltol = 1.0f-6, save_everystep = false
     )
     @test all(s -> s.t[end] == 1.0f0, sol.u)
-    # u0 + (tf - t0) + 10 from the callback; Vern7 is only checked for
-    # the callback having fired until issue 554 is fixed.
-    if alg isa GPUVern7
-        @test all(s -> all(>(11.0f0), s.u[end]), sol.u)
-    else
-        @test all(s -> isapprox(s.u[end], SVector(11.25f0, 11.25f0); rtol = 1.0f-6), sol.u)
-    end
+    # u0 + (tf - t0) + 10 from the callback; the tstop state is exact up to
+    # rounding for a constant right-hand side (see issue 554).
+    @test all(s -> isapprox(s.u[end], SVector(11.25f0, 11.25f0); rtol = 1.0f-6), sol.u)
 end
