@@ -2,10 +2,7 @@
 using OrdinaryDiffEq, DiffEqGPU, Test
 include("utils.jl")
 
-seed = 100
-using Random;
-Random.seed!(seed);
-ra = rand(100)
+ra = collect(range(0.1, 0.9; length = 100))
 
 function f!(du, u, p, t)
     return du[1] = 1.01 * u[1]

@@ -1,6 +1,6 @@
 using Distributed
 addprocs(2)
-@everywhere using DiffEqGPU, OrdinaryDiffEq, Test, Random
+@everywhere using DiffEqGPU, OrdinaryDiffEq, Test
 @everywhere using OrdinaryDiffEqStabilizedRK: ROCK4
 @everywhere include("utils.jl")
 
@@ -13,8 +13,7 @@ addprocs(2)
     u0 = Float32[1.0; 0.0; 0.0]
     tspan = (0.0f0, 100.0f0)
     p = (10.0f0, 28.0f0, 8 / 3.0f0)
-    Random.seed!(1)
-    pre_p_distributed = [rand(Float32, 3) for i in 1:10]
+    pre_p_distributed = [[(i + j) / 16.0f0 for j in 1:3] for i in 1:10]
     function prob_func_distributed(prob, ctx)
         remake(prob, p = pre_p_distributed[ctx.sim_id] .* p)
     end

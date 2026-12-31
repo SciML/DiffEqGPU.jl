@@ -15,7 +15,9 @@ u0 = [1.0f0; 0.0f0; 0.0f0]
 tspan = (0.0f0, 10.0f0)
 p = [10.0f0, 28.0f0, 8 / 3.0f0]
 prob = ODEProblem{false}(lorenz, u0, tspan, p)
-prob_func = (prob, ctx) -> remake(prob, p = (@SVector rand(Float32, 3)) .* p)
+prob_func = (prob, ctx) -> remake(
+    prob, p = SVector(0.2f0 + ctx.sim_id / 20000.0f0, 0.5f0, 0.8f0) .* p
+)
 monteprob = EnsembleProblem(prob; prob_func, safetycopy = false)
 
 ## Don't test the problems in which GPUs don't support FP64 completely yet

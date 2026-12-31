@@ -123,9 +123,11 @@ for alg in algs
         adaptive = true, dt = 0.01f0, save_everystep = false
     )
 
-    ## With random parameters
+    ## With varying parameters
 
-    prob_func = (prob, ctx) -> remake(prob, p = (@SVector rand(Float32, 3)) .* p)
+    prob_func = (prob, ctx) -> remake(
+        prob, p = SVector((ctx.sim_id + 1) / 16.0f0, 0.5f0, 0.8f0) .* p
+    )
     monteprob = EnsembleProblem(prob; prob_func, safetycopy = false)
 
     local sol = solve(
