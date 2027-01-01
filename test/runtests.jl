@@ -17,6 +17,14 @@ const SUPPORTS_LUFACT = Set(["CUDA", "AMDGPU"])
 const SUPPORTS_DOUBLE_PRECISION = Set(["CUDA", "AMDGPU"])
 const GROUP = get(ENV, "GROUP", "CUDA")
 
+if GROUP == "OpenCL"
+    # Resolve OpenCL only for this group, since 0.10 requires LLVM.jl 9.
+    import Pkg
+    using SciMLTesting: activate_group_env
+    activate_group_env(@__DIR__; parent = dirname(@__DIR__))
+    Pkg.add(["OpenCL", "pocl_jll"])
+end
+
 using SafeTestsets, Test
 
 if GROUP == "Enzyme"
