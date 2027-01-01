@@ -127,12 +127,15 @@ function NLSolver{tType}(
 end
 
 @inline function _static_value_and_jacobian(f::F, u::SVector{N, T}) where {F, N, T}
-    # The coordinate directions give the Jacobian columns in one forward pass.
-    directions = ntuple(Val(N)) do j
-        SVector{N, T}(ntuple(i -> ifelse(i == j, one(T), zero(T)), Val(N)))
+    # Inline the static dual evaluation so the primal stays local to the kernel.
+    value = Ref{SVector{N, T}}()
+    J = ForwardDiff.jacobian(u) do x
+        @inline
+        y = SVector{N}(f(x))
+        value[] = ForwardDiff.value.(y)
+        return y
     end
-    value, columns = @inline value_and_pushforward(f, AutoForwardDiff(), u, directions)
-    return SVector{N, T}(value), SMatrix{N, N, T}(hcat(map(SVector{N, T}, columns)...))
+    return value[], SMatrix{N, N, T, N * N}(J)
 end
 
 @inline function _value_and_jacobian(

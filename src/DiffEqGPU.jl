@@ -15,8 +15,6 @@ using SciMLBase: SciMLBase, CallbackSet, CheckInit, ContinuousCallback,
     ODEProblem, ReturnCode, SDEFunction, SDEProblem,
     VectorContinuousCallback, remake, terminate!
 using DiffEqBase: DiffEqBase, BrownFullBasicInit
-using ADTypes: AutoForwardDiff
-using DifferentiationInterface: value_and_pushforward
 using LinearAlgebra: LinearAlgebra, I, LowerTriangular, NoPivot, RowMaximum,
     SingularException, UpperTriangular
 using Distributed: Distributed, nprocs, pmap

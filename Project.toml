@@ -5,12 +5,10 @@ version = "3.24.1"
 
 [deps]
 EnzymeCore = "f151be2c-9106-41f4-ab19-57ee4f262869"
-ADTypes = "47edcb42-4c32-4615-8424-f2b9edc5f35b"
 Adapt = "79e6a3ab-5dfb-504d-930d-738a2a938a0e"
 ChainRulesCore = "d360d2e6-b24c-11e9-a2a3-2a2ae2dbcce4"
 CommonSolve = "38540f10-b2f7-11e9-35d8-d573e4eb0ff2"
 DiffEqBase = "2b5f629d-d688-5b77-993f-72d75c75574e"
-DifferentiationInterface = "a0c0ee7d-e4b9-4e03-894e-1c5f64a51d63"
 Distributed = "8ba89e20-285c-5b6f-9357-94700520ee1b"
 DocStringExtensions = "ffbed154-4ef7-542d-bbb7-c09d3a79fcae"
 FastPower = "a4df4552-cc26-4903-aec0-212e50a0e84b"
@@ -56,7 +54,6 @@ OpenCLExt = ["OpenCL"]
 oneAPIExt = ["oneAPI"]
 
 [compat]
-ADTypes = "1.22"
 AMDGPU = "2.5"
 Adapt = "4.6"
 CUDA = "6.2"
