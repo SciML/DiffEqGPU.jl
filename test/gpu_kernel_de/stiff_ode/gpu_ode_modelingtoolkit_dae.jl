@@ -153,11 +153,11 @@ function initialization_test_problem(initprob; metadata = nothing)
     return SciMLBase.ODEProblem{false}(f, initprob.u0, (0.0f0, 0.1f0))
 end
 
-function solve_initialization_test(initprob; metadata = nothing)
+function solve_initialization_test(initprob; metadata = nothing, device = backend)
     prob = initialization_test_problem(initprob; metadata)
     ensemble_prob = EnsembleProblem(prob, safetycopy = false)
     return solve(
-        ensemble_prob, GPUTsit5(), EnsembleGPUKernel(backend);
+        ensemble_prob, GPUTsit5(), EnsembleGPUKernel(device);
         trajectories = 2, dt = 0.1f0, adaptive = false, save_everystep = false
     )
 end
@@ -224,6 +224,23 @@ end
     @test length(sol.u) == 2
     @test sol.u[1].u[1] ≈ SA[2.0f0, 1.0f0] atol = 1.0f-5
     @test isbitstype(typeof(metadata))
+end
+
+@testset "Linear SCC initialization with $N states" for N in (16, 32)
+    device = if GROUP == "OpenCL"
+        import OpenCL, pocl_jll
+        OpenCL.OpenCLBackend()
+    else
+        backend
+    end
+    p = SVector{N, Float32}(ntuple(Float32, Val(N)))
+    initprob = SciMLBase.ImmutableNonlinearProblem{false}(
+        (u, p) -> 2.0f0 .* u .- p, zero(p), p
+    )
+    metadata = DiffEqGPU.ImmutableSCCInitialization((DiffEqGPU.ImmutableSCCBlock{1, N, true}(),))
+    sol = solve_initialization_test(initprob; metadata, device)
+    @test sol.converged
+    @test all(s -> s.u[1] == p ./ 2.0f0, sol.u)
 end
 
 @testset "SCC initialization rejects non-triangular blocks" begin
