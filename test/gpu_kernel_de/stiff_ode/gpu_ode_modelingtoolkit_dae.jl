@@ -1,7 +1,7 @@
 using DiffEqGPU, StaticArrays, SciMLBase, LinearAlgebra, Test
 using ModelingToolkit, OrdinaryDiffEq
 using ModelingToolkit: t_nounits as t, D_nounits as D
-using KernelAbstractions: CPU
+using KernelAbstractions: KernelAbstractions, CPU, @kernel, @index
 
 const GROUP = get(ENV, "GROUP", "CUDA")
 
@@ -153,11 +153,11 @@ function initialization_test_problem(initprob; metadata = nothing)
     return SciMLBase.ODEProblem{false}(f, initprob.u0, (0.0f0, 0.1f0))
 end
 
-function solve_initialization_test(initprob; metadata = nothing, device = backend)
+function solve_initialization_test(initprob; metadata = nothing)
     prob = initialization_test_problem(initprob; metadata)
     ensemble_prob = EnsembleProblem(prob, safetycopy = false)
     return solve(
-        ensemble_prob, GPUTsit5(), EnsembleGPUKernel(device);
+        ensemble_prob, GPUTsit5(), EnsembleGPUKernel(backend);
         trajectories = 2, dt = 0.1f0, adaptive = false, save_everystep = false
     )
 end
@@ -226,6 +226,12 @@ end
     @test isbitstype(typeof(metadata))
 end
 
+@kernel function initialize_linear_scc!(results, initprob, metadata)
+    i = @index(Global)
+    sol = DiffEqGPU.solve_initialization_problem(initprob, metadata, nothing, 1.0f-6, 1.0f-6)
+    results[i] = (SciMLBase.successful_retcode(sol), sol.u)
+end
+
 @testset "Linear SCC initialization with $N states" for N in (16, 32)
     device = if GROUP == "OpenCL"
         import OpenCL, pocl_jll
@@ -238,9 +244,12 @@ end
         (u, p) -> 2.0f0 .* u .- p, zero(p), p
     )
     metadata = DiffEqGPU.ImmutableSCCInitialization((DiffEqGPU.ImmutableSCCBlock{1, N, true}(),))
-    sol = solve_initialization_test(initprob; metadata, device)
-    @test sol.converged
-    @test all(s -> s.u[1] == p ./ 2.0f0, sol.u)
+    results = KernelAbstractions.allocate(device, Tuple{Bool, typeof(p)}, 2)
+    initialize_linear_scc!(device)(results, initprob, metadata; ndrange = 2)
+    KernelAbstractions.synchronize(device)
+    solutions = Array(results)
+    @test all(first, solutions)
+    @test all(s -> last(s) == p ./ 2.0f0, solutions)
 end
 
 @testset "SCC initialization rejects non-triangular blocks" begin
