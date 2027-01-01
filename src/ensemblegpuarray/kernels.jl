@@ -572,10 +572,9 @@ end
 
 @muladd @kernel function ldiv!_kernel(W, u, @Const(len), @Const(nfacts))
     i = @index(Global, Linear)
-    section = (1 + ((i - 1) * len)):(i * len)
     _W = @inbounds @view(W[:, :, i])
-    _u = @inbounds @view u[section]
-    naivesolve!(_W, _u, len)
+    # A linear view of a matrix would reshape it on the device.
+    naivesolve!(_W, u, len, (i - 1) * len)
 end
 
 function generic_lufact!(A::AbstractMatrix{T}, minmn) where {T}
@@ -610,29 +609,27 @@ struct MyU{T} # UpperTriangular
     data::T
 end
 
-function naivesub!(A::MyU, b::AbstractVector, n)
-    x = b
+function naivesub!(A::MyU, b::AbstractArray, n, offset)
     @inbounds for j in n:-1:1
-        xj = x[j] = A.data[j, j] \ b[j]
+        xj = b[offset + j] = A.data[j, j] \ b[offset + j]
         for i in (j - 1):-1:1 # counterintuitively 1:j-1 performs slightly better
-            b[i] -= A.data[i, j] * xj
+            b[offset + i] -= A.data[i, j] * xj
         end
     end
     return nothing
 end
-function naivesub!(A::MyL, b::AbstractVector, n)
-    x = b
+function naivesub!(A::MyL, b::AbstractArray, n, offset)
     @inbounds for j in 1:n
-        xj = x[j]
+        xj = b[offset + j]
         for i in (j + 1):n
-            b[i] -= A.data[i, j] * xj
+            b[offset + i] -= A.data[i, j] * xj
         end
     end
     return nothing
 end
 
-function naivesolve!(A::AbstractMatrix, x::AbstractVector, n)
-    naivesub!(MyL(A), x, n)
-    naivesub!(MyU(A), x, n)
+function naivesolve!(A::AbstractMatrix, x::AbstractArray, n, offset)
+    naivesub!(MyL(A), x, n, offset)
+    naivesub!(MyU(A), x, n, offset)
     return nothing
 end
