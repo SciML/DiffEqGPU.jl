@@ -35,3 +35,13 @@ end
     @test portable_lufact!(backend, W) === nothing
     @test size(W) == (3, 3, 0)
 end
+
+@testset "Batched LU with packed RHS of size $dims" for dims in ((4,), (1, 4))
+    W = allocate(backend, Float32, 2, 2, 2)
+    copyto!(W, cat(Float32[2 1; 1 2], Float32[4 2; 0.5 2]; dims = 3))
+    rhs = allocate(backend, Float32, dims...)
+    copyto!(rhs, reshape(Float32[4, 8, 2, 7], dims))
+    x = similar(rhs)
+    @test DiffEqGPU.LinSolveGPUSplitFactorize(2, 2)(x, W, rhs) === nothing
+    @test Array(x) == reshape(Float32[1, 2, -1, 3], dims)
+end
