@@ -93,7 +93,10 @@ end
     M = @SMatrix [1.0 0.0 0.0; 0.0 1.0 0.0; 0.0 0.0 0.0]
     p = SVector(0.04, 3.0e7, 1.0e4)
     prob = ODEProblem{false}(ODEFunction{false}(rober_dae_reg; mass_matrix = M), SVector(1.0, 0.0, 0.0), (0.0, 1.0e5), p)
-    ref = solve(prob, Rodas5P(); reltol = 1.0e-12, abstol = 1.0e-14, save_everystep = false).u[end]
+    ref = solve(
+        prob, Rodas5P(); reltol = 1.0e-12, abstol = 1.0e-14, save_everystep = false,
+        initializealg = BrownFullBasicInit()
+    ).u[end]
     ps = adapt(stiff_reg_backend, [0.04 3.0e7 1.0e4; 0.04 3.0e7 1.0e4])
     for alg in (GPURosenbrock23(), GPURodas4(), GPURodas5P(), GPUKvaerno3(), GPUKvaerno5())
         ts, us = DiffEqGPU.vectorized_asolve(
