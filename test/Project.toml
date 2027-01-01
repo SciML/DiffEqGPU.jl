@@ -36,6 +36,9 @@ Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 Zygote = "e88e6eb3-aa80-5325-afca-941959d7151f"
 pocl_jll = "627d6b7a-bbe6-5189-83e7-98cc0a5aeadd"
 
+[sources]
+DiffEqGPU = {path = ".."}
+
 [compat]
 Adapt = "4"
 AllocCheck = "0.2.7"
@@ -64,7 +67,7 @@ OrdinaryDiffEqStabilizedRK = "2"
 Pkg = "< 0.0.1, 1"
 Random = "< 0.0.1, 1"
 SafeTestsets = "0.1"
-SciMLBase = "3.49"
+SciMLBase = "3.58"
 SparseArrays = "< 0.0.1, 1"
 StaticArrays = "1.9.14"
 Statistics = "1, < 0.0.1"
