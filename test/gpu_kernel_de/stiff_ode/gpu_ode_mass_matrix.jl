@@ -53,6 +53,19 @@ sol = solve(
 @test norm(bench_sol.u[1] - sol.u[1].u[1]) < 8.0e-4
 @test norm(bench_sol.u[end] - sol.u[1].u[end]) < 8.0e-4
 
+@testset "GPURodas4 autodiff with $N states" for N in (16, 32)
+    p = SVector{N, Float32}(ntuple(i -> i / Float32(N), Val(N)))
+    f = ODEFunction{false}((u, p, t) -> -p .* u; tgrad = (u, p, t) -> zero(u))
+    prob = ODEProblem(f, one.(p), (0.0f0, 0.003f0), p)
+    sol = solve(
+        EnsembleProblem(prob), GPURodas4(), EnsembleGPUKernel(backend, 0.0);
+        trajectories = 2, dt = 0.001f0, adaptive = false
+    )
+    @test sol.converged
+    expected = exp.(-0.003f0 .* p)
+    @test all(s -> isapprox(s.u[end], expected; atol = 2.0f-6), sol.u)
+end
+
 @testset "UniformScaling mass matrix" for mass in (I, 2.0f0I, 0.0f0I)
     initial = iszero(mass.λ) ? 0.0f0 : 1.0f0
     f = ODEFunction{false}((u, p, t) -> -u; mass_matrix = mass)

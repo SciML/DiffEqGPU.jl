@@ -16,7 +16,7 @@ using SciMLBase: SciMLBase, CallbackSet, CheckInit, ContinuousCallback,
     VectorContinuousCallback, remake, terminate!
 using DiffEqBase: DiffEqBase, BrownFullBasicInit
 using LinearAlgebra: LinearAlgebra, I, LowerTriangular, NoPivot, RowMaximum,
-    SingularException, UpperTriangular, det
+    SingularException, UpperTriangular
 using Distributed: Distributed, nprocs, pmap
 using ForwardDiff: ForwardDiff
 import ChainRulesCore
@@ -34,7 +34,7 @@ using Adapt: Adapt, adapt
 using SimpleDiffEq: SimpleDiffEq, GPUSimpleATsit5, GPUSimpleAVern7, GPUSimpleAVern9,
     GPUSimpleTsit5, GPUSimpleVern7, GPUSimpleVern9, SimpleEM
 using StaticArrays: StaticArrays
-using StaticArraysCore: MArray, MMatrix, SArray, SMatrix, SVector, Size,
+using StaticArraysCore: SArray, SMatrix, SVector, Size,
     StaticMatrix, StaticVector, similar_type
 using Parameters: Parameters
 using PrecompileTools: @compile_workload, @setup_workload

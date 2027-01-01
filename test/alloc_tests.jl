@@ -5,7 +5,9 @@ using Test
 using StaticArrays
 using DiffEqGPU
 using AllocCheck: check_allocs
-using SciMLBase: CallbackSet
+using ForwardDiff: ForwardDiff
+using LinearAlgebra: Diagonal
+using SciMLBase: CallbackSet, ODEFunction
 
 # @allocated must be evaluated inside a function: measured at top-level scope,
 # older Julia versions also count boxing the measured call's result.
@@ -55,6 +57,41 @@ end
             @test last(vern_callback_step(args...)) > 0
             @test isempty(check_allocs(vern_callback_step, typeof(args)))
         end
+    end
+
+    @testset "Static value and Jacobian do not allocate" begin
+        residual(u) = SA[2u[1] + 3u[2], 5u[1] + 7u[2]]
+        u = SA[1.0f0, 2.0f0]
+        value, jacobian = @inferred DiffEqGPU._static_value_and_jacobian(residual, u)
+        @test value == SA[8.0f0, 19.0f0]
+        @test jacobian == SA[2.0f0 3.0f0; 5.0f0 7.0f0]
+        @test isempty(check_allocs(DiffEqGPU._static_value_and_jacobian, Tuple{typeof(residual), typeof(u)}))
+    end
+
+    @testset "Stiff Jacobian with $N states" for N in (16, 32)
+        f = ODEFunction{false}((u, p, t) -> -p .* u)
+        p = SVector{N, Float32}(ntuple(i -> i / Float32(N), Val(N)))
+        args = (GPURodas4(), f, one.(p), p, 0.0f0)
+        value, jacobian = @inferred DiffEqGPU._value_and_jacobian(args...)
+        @test value === -p
+        @test jacobian isa SMatrix{N, N, Float32, N * N}
+        @test jacobian == Diagonal(-p)
+        @test isempty(check_allocs(DiffEqGPU._value_and_jacobian, typeof(args)))
+    end
+
+    @testset "Single RHS evaluation with nested ForwardDiff" begin
+        calls = Ref(0)
+        function nested(u, p, t)
+            calls[] += 1
+            dx = ForwardDiff.derivative(z -> z^3 + z * u[1], u[1])
+            return SA[dx, u[1] * u[2]]
+        end
+        value, jacobian = @inferred DiffEqGPU._value_and_jacobian(
+            GPURodas4(), ODEFunction{false}(nested), SA[2.0f0, 3.0f0], nothing, 0.0f0
+        )
+        @test calls[] == 1
+        @test value == SA[14.0f0, 6.0f0]
+        @test jacobian == SA[13.0f0 0.0f0; 3.0f0 2.0f0]
     end
 
     @testset "User-defined function should not allocate with SVector" begin
