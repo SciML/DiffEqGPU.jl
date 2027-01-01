@@ -246,7 +246,6 @@ end
     metadata = DiffEqGPU.ImmutableSCCInitialization((DiffEqGPU.ImmutableSCCBlock{1, N, true}(),))
     results = KernelAbstractions.allocate(device, Tuple{Bool, typeof(p)}, 2)
     initialize_linear_scc!(device)(results, initprob, metadata; ndrange = 2)
-    KernelAbstractions.synchronize(device)
     solutions = Array(results)
     @test all(first, solutions)
     @test all(s -> last(s) == p ./ 2.0f0, solutions)
