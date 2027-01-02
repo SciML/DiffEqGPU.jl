@@ -70,7 +70,7 @@ end
     F₀, J = _value_and_jacobian(integ.alg, f, uprev, p, t)
     dT = _eval_tgrad(integ.alg, f, uprev, p, t, F₀)
 
-    e32 = T(6 + sqrt(2.0))
+    e32 = T(6) + sqrt(T(2))
     inv6 = inv(T(6))
     half = T(0.5)
     dtmin = T(1.0e-14)
