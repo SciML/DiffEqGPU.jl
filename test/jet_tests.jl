@@ -92,6 +92,14 @@ using ForwardDiff
         @test_opt DiffEqGPU.make_prob_compatible(prob)
     end
 
+    @testset "Static value and Jacobian type stability" begin
+        f(u, p, t) = SA[p[1] * u[1] + t * u[2], p[2] * u[2]]
+        rhs = ODEFunction{false}(f)
+        @test_opt target_modules = (DiffEqGPU,) DiffEqGPU._value_and_jacobian(
+            GPURodas4(), rhs, SA[1.0f0, 2.0f0], SA[3.0f0, 4.0f0], 0.5f0
+        )
+    end
+
     @testset "Integrator initialization type stability" begin
         f_test(u, p, t) = SA[
             10.0f0 * (u[2] - u[1]),

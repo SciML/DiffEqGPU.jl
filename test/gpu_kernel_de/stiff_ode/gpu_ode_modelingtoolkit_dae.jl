@@ -1,7 +1,7 @@
 using DiffEqGPU, StaticArrays, SciMLBase, LinearAlgebra, Test
 using ModelingToolkit, OrdinaryDiffEq
 using ModelingToolkit: t_nounits as t, D_nounits as D
-using KernelAbstractions: CPU
+using KernelAbstractions: KernelAbstractions, CPU, @kernel, @index
 
 const GROUP = get(ENV, "GROUP", "CUDA")
 
@@ -224,6 +224,31 @@ end
     @test length(sol.u) == 2
     @test sol.u[1].u[1] ≈ SA[2.0f0, 1.0f0] atol = 1.0f-5
     @test isbitstype(typeof(metadata))
+end
+
+@kernel function initialize_linear_scc!(results, initprob, metadata)
+    i = @index(Global)
+    sol = DiffEqGPU.solve_initialization_problem(initprob, metadata, nothing, 1.0f-6, 1.0f-6)
+    results[i] = (SciMLBase.successful_retcode(sol), sol.u)
+end
+
+@testset "Linear SCC initialization with $N states" for N in (16, 32)
+    device = if GROUP == "OpenCL"
+        import OpenCL, pocl_jll
+        OpenCL.OpenCLBackend()
+    else
+        backend
+    end
+    p = SVector{N, Float32}(ntuple(Float32, Val(N)))
+    initprob = SciMLBase.ImmutableNonlinearProblem{false}(
+        (u, p) -> 2.0f0 .* u .- p, zero(p), p
+    )
+    metadata = DiffEqGPU.ImmutableSCCInitialization((DiffEqGPU.ImmutableSCCBlock{1, N, true}(),))
+    results = KernelAbstractions.allocate(device, Tuple{Bool, typeof(p)}, 2)
+    initialize_linear_scc!(device)(results, initprob, metadata; ndrange = 2)
+    solutions = Array(results)
+    @test all(first, solutions)
+    @test all(s -> last(s) == p ./ 2.0f0, solutions)
 end
 
 @testset "SCC initialization rejects non-triangular blocks" begin

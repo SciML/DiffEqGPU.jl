@@ -126,31 +126,25 @@ function NLSolver{tType}(
     )
 end
 
+@inline function _static_value_and_jacobian(f::F, u::SVector{N, T}) where {F, N, T}
+    # Inline the static dual evaluation so the primal stays local to the kernel.
+    value = Ref{SVector{N, T}}()
+    J = ForwardDiff.jacobian(u) do x
+        @inline
+        y = SVector{N}(f(x))
+        value[] = ForwardDiff.value.(y)
+        return y
+    end
+    return value[], SMatrix{N, N, T, N * N}(J)
+end
+
 @inline function _value_and_jacobian(
         alg, f::F, u::SVector{N, T}, p, t
     ) where {F, N, T <: Union{Float16, Float32, Float64}}
     if SciMLBase.has_jac(f)
         return f(u, p, t), f.jac(u, p, t)
     elseif alg_autodiff(alg)
-        tag = ForwardDiff.Tag{F, T}
-        u_dual = SVector{N}(
-            ntuple(Val(N)) do i
-                partials = ForwardDiff.Partials(
-                    ntuple(j -> ifelse(j == i, one(T), zero(T)), Val(N))
-                )
-                @inbounds ForwardDiff.Dual{tag}(u[i], partials)
-            end
-        )
-        y_dual = @inline f(u_dual, p, t)
-        fu = SVector{N, T}(ntuple(i -> @inbounds(ForwardDiff.value(y_dual[i])), Val(N)))
-        J = SMatrix{N, N, T}(
-            ntuple(Val(N * N)) do idx
-                j = (idx - 1) ÷ N + 1
-                i = (idx - 1) % N + 1
-                @inbounds ForwardDiff.partials(y_dual[i], j)
-            end
-        )
-        return fu, J
+        return _static_value_and_jacobian(x -> @inline(f(x, p, t)), u)
     else
         fu = f(u, p, t)
         return fu, finite_diff_jac(x -> f(x, p, t), f.jac_prototype, u, fu)
