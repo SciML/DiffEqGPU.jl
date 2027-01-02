@@ -66,14 +66,29 @@ end
 
 #############################Adaptive Version#####################################
 
-# A single rounding in the Float32 state update keeps optional contraction in
-# the inlined AoS and SoA CPU kernels from perturbing the adaptive controller.
-@inline _tsit5_stage_state(u, dt, rate) = muladd(dt, rate, u)
-@inline function _tsit5_stage_state(
-        u::SArray{<:Tuple, Float32}, dt::Float32, rate::SArray{<:Tuple, Float32}
-    )
-    return fma.(dt, rate, u)
-end
+# Separately rounded Float32 multiply-add avoids both optional FMA contraction
+# drift across CPU kernels and software FMA calls on targets without hardware FMA.
+@inline _tsit5_muladd(a, b, c) = muladd(a, b, c)
+@inline _tsit5_muladd(a::Float32, b::Float32, c::Float32) = c + a * b
+@inline _tsit5_muladd(
+    a::Float32, b::SArray{<:Tuple, Float32}, c::SArray{<:Tuple, Float32}
+) = c .+ a .* b
+
+@inline _tsit5_stage_state(u, dt, rate) = _tsit5_muladd(dt, rate, u)
+@inline _tsit5_lincomb(a1, k1, a2, k2) = _tsit5_muladd(a2, k2, a1 * k1)
+@inline _tsit5_lincomb(a1, k1, a2, k2, a3, k3) =
+    _tsit5_muladd(a3, k3, _tsit5_lincomb(a1, k1, a2, k2))
+@inline _tsit5_lincomb(a1, k1, a2, k2, a3, k3, a4, k4) =
+    _tsit5_muladd(a4, k4, _tsit5_lincomb(a1, k1, a2, k2, a3, k3))
+@inline _tsit5_lincomb(a1, k1, a2, k2, a3, k3, a4, k4, a5, k5) =
+    _tsit5_muladd(a5, k5, _tsit5_lincomb(a1, k1, a2, k2, a3, k3, a4, k4))
+@inline _tsit5_lincomb(a1, k1, a2, k2, a3, k3, a4, k4, a5, k5, a6, k6) =
+    _tsit5_muladd(a6, k6, _tsit5_lincomb(a1, k1, a2, k2, a3, k3, a4, k4, a5, k5))
+
+@inline _tsit5_err_scale(u_scale, reltol, abstol) = muladd.(u_scale, reltol, abstol)
+@inline _tsit5_err_scale(
+    u_scale::SArray{<:Tuple, Float32}, reltol::Float32, abstol::Float32
+) = abstol .+ u_scale .* reltol
 
 @muladd @inline function _trial_step!(integ::GPUAT5I{false, S, T}, ts, us) where {S, T}
     beta1, beta2, qmax, qmin, gamma, qoldinit,
@@ -111,25 +126,28 @@ end
     end
 
     tmp = _tsit5_stage_state(uprev, dt * a21, k1)
-    k2 = f(tmp, p, t + c1 * dt)
-    tmp = _tsit5_stage_state(uprev, dt, a31 * k1 + a32 * k2)
-    k3 = f(tmp, p, t + c2 * dt)
-    tmp = _tsit5_stage_state(uprev, dt, a41 * k1 + a42 * k2 + a43 * k3)
-    k4 = f(tmp, p, t + c3 * dt)
-    tmp = _tsit5_stage_state(uprev, dt, a51 * k1 + a52 * k2 + a53 * k3 + a54 * k4)
-    k5 = f(tmp, p, t + c4 * dt)
-    tmp = _tsit5_stage_state(uprev, dt, a61 * k1 + a62 * k2 + a63 * k3 + a64 * k4 + a65 * k5)
+    k2 = f(tmp, p, _tsit5_muladd(c1, dt, t))
+    tmp = _tsit5_stage_state(uprev, dt, _tsit5_lincomb(a31, k1, a32, k2))
+    k3 = f(tmp, p, _tsit5_muladd(c2, dt, t))
+    tmp = _tsit5_stage_state(uprev, dt, _tsit5_lincomb(a41, k1, a42, k2, a43, k3))
+    k4 = f(tmp, p, _tsit5_muladd(c3, dt, t))
+    tmp = _tsit5_stage_state(uprev, dt, _tsit5_lincomb(a51, k1, a52, k2, a53, k3, a54, k4))
+    k5 = f(tmp, p, _tsit5_muladd(c4, dt, t))
+    tmp = _tsit5_stage_state(uprev, dt, _tsit5_lincomb(a61, k1, a62, k2, a63, k3, a64, k4, a65, k5))
     k6 = f(tmp, p, t + dt)
-    u = _tsit5_stage_state(uprev, dt, a71 * k1 + a72 * k2 + a73 * k3 + a74 * k4 + a75 * k5 + a76 * k6)
+    u = _tsit5_stage_state(
+        uprev, dt, _tsit5_lincomb(a71, k1, a72, k2, a73, k3, a74, k4, a75, k5, a76, k6)
+    )
 
     # Accumulate stages 1-6 before evaluating k7 so dead stage registers can be
     # reused when interpolation is not needed.
-    err_pre = btilde1 * k1 + btilde2 * k2 + btilde3 * k3 + btilde4 * k4 +
-        btilde5 * k5 + btilde6 * k6
+    err_pre = _tsit5_lincomb(
+        btilde1, k1, btilde2, k2, btilde3, k3, btilde4, k4, btilde5, k5, btilde6, k6
+    )
     k7 = f(u, p, t + dt)
 
-    tmp = dt * (err_pre + btilde7 * k7)
-    tmp = tmp ./ (abstol .+ max.(abs.(uprev), abs.(u)) * reltol)
+    tmp = dt * _tsit5_muladd(btilde7, k7, err_pre)
+    tmp = tmp ./ _tsit5_err_scale(max.(abs.(uprev), abs.(u)), reltol, abstol)
     EEst = DiffEqBase.ODE_DEFAULT_NORM(tmp, t)
 
     inv_q11 = _step_controller_pow(EEst, -beta1)
