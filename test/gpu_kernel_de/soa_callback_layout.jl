@@ -97,3 +97,41 @@ end
         end
     end
 end
+
+@testset "No-op callback at tstop layout sensitivity" begin
+    rhos = collect(range(0.0f0, 32.0f0; length = 128))
+    prob = ODEProblem{false}(
+        lorenz_soa, SVector(1.0f0, 0.0f0, 0.0f0), (0.0f0, 4.0f0), SVector(rhos[1])
+    )
+    aos_probs = adapt(
+        soa_backend,
+        [DiffEqGPU.make_prob_compatible(remake(prob; p = SVector(rho))) for rho in rhos]
+    )
+    ps = adapt(soa_backend, rhos)
+    callback = CallbackSet(
+        DiffEqGPU.GPUDiscreteCallback((u, t, integ) -> t == 0.35f0, integ -> nothing)
+    )
+    options = (;
+        dt = 0.01f0, reltol = 1.0f-6, abstol = 1.0f-9,
+        save_everystep = false, save_start = false, callback, tstops = Float32[0.35],
+    )
+    ts_aos, aos = DiffEqGPU.vectorized_asolve(aos_probs, prob, GPUTsit5(); options...)
+    ts_soa, soa = DiffEqGPU.vectorized_asolve(prob, GPUTsit5(); ps, options...)
+    idx = 90
+    rho = rhos[idx]
+    ref = SVector{3, Float32}(
+        rk4_lorenz_ref(
+            Float64(rho),
+            rk4_lorenz_ref(Float64(rho), SVector(1.0, 0.0, 0.0), 0.0, 0.35, 1000),
+            0.35, 4.0, 4000
+        )
+    )
+    aos_final = Array(aos)[end, :]
+    soa_final = Array(soa)
+    u_soa = SVector{3}(soa_final[idx, 1], soa_final[idx, 2], soa_final[idx, 3])
+    @test Array(ts_aos)[end, idx] == 4.0f0
+    @test Array(ts_soa)[idx] == 4.0f0
+    @test u_soa ≈ aos_final[idx] rtol = 1.0f-6
+    @test aos_final[idx] ≈ ref rtol = 5.0f-5
+    @test u_soa ≈ ref rtol = 5.0f-5
+end
