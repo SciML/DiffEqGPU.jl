@@ -79,6 +79,37 @@ end
     @test all(s -> s.prob.u0 isa SVector{1, Float32}, sol.u)
 end
 
+@testset "Plain Vector and Matrix problem storage" begin
+    decay(u, p, t) = p[1] * u
+    prob = ODEProblem{false}(decay, Float32[1, 2], (0.0f0, 1.0f0), Float32[-1])
+    sol = solve(
+        EnsembleProblem(prob; safetycopy = false), GPUTsit5(),
+        EnsembleGPUKernel(backend, 0.0); trajectories = 2,
+        adaptive = false, dt = 0.01f0, save_everystep = false
+    )
+    @test all(s -> s.retcode == ReturnCode.Success, sol.u)
+    @test all(s -> s.u[end] ≈ exp(-1.0f0) * SVector(1.0f0, 2.0f0), sol.u)
+    @test all(s -> s.prob.u0 isa SVector{2, Float32}, sol.u)
+    @test all(s -> s.prob.p isa SVector{1, Float32}, sol.u)
+
+    for (u0, p) in (
+            (SizedVector{2}(Float32[1, 2]), Float32[1 2; 3 4]),
+            (Float32[1 2; 3 4], SizedMatrix{2, 2}(Float32[1 2; 3 4])),
+        )
+        compatible = DiffEqGPU.make_prob_compatible(
+            ODEProblem{false}(decay, u0, (0.0f0, 1.0f0), p)
+        )
+        @test compatible.u0 isa SArray && compatible.u0 == u0
+        @test compatible.p isa SArray && compatible.p == p
+    end
+    for p in (nothing, (1.0f0, Float32[2]), (a = Float32[1],))
+        compatible = DiffEqGPU.make_prob_compatible(
+            ODEProblem{false}(decay, SVector(1.0f0), (0.0f0, 1.0f0), p)
+        )
+        @test compatible.p === p
+    end
+end
+
 @testset "Initialization preprocessing runs once" begin
     updates = Ref(0)
     initprob = NonlinearProblem{false}((u, p) -> u .- 1.0f0, SVector(0.0f0))
