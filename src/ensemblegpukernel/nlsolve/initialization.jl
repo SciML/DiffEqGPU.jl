@@ -115,26 +115,7 @@ end
     # A linear block's residual is affine, so one Newton step is exact. Evaluate `r0` and `J`
     # together in one Dual pass when possible, and solve for the step to avoid forming `J * u0`.
     r0, J = if u0 isa SVector{N, <:Union{Float16, Float32, Float64}}
-        T = eltype(u0)
-        tag = ForwardDiff.Tag{typeof(residual), T}
-        u_dual = SVector{N}(
-            ntuple(Val(N)) do i
-                partials = ForwardDiff.Partials(
-                    ntuple(j -> ifelse(j == i, one(T), zero(T)), Val(N))
-                )
-                @inbounds ForwardDiff.Dual{tag}(u0[i], partials)
-            end
-        )
-        y_dual = @inline residual(u_dual)
-        r = SVector{N, T}(ntuple(i -> @inbounds(ForwardDiff.value(y_dual[i])), Val(N)))
-        jac = SMatrix{N, N, T}(
-            ntuple(Val(N * N)) do idx
-                j = (idx - 1) ÷ N + 1
-                i = (idx - 1) % N + 1
-                @inbounds ForwardDiff.partials(y_dual[i], j)
-            end
-        )
-        r, jac
+        _static_value_and_jacobian(residual, u0)
     else
         residual(u0), ForwardDiff.jacobian(residual, u0)
     end
