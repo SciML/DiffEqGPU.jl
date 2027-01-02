@@ -212,4 +212,16 @@ using ForwardDiff
         @test_opt DiffEqGPU.build_adaptive_controller_cache(GPURosenbrock23(), Float32)
         @test_opt DiffEqGPU.build_adaptive_controller_cache(GPURodas4(), Float32)
     end
+
+    @testset "Tsit5 Float32 stage update type stability" begin
+        u = SA[1.0f0, 0.0f0, 0.0f0]
+        rate = SA[0.0f0, 10.0f0, 0.0f0]
+        @test_opt target_modules = (DiffEqGPU,) DiffEqGPU._tsit5_stage_state(u, 0.01f0, rate)
+        @test_opt target_modules = (DiffEqGPU,) DiffEqGPU._tsit5_lincomb(
+            0.1f0, rate, 0.2f0, rate, 0.3f0, rate, 0.4f0, rate, 0.5f0, rate, 0.6f0, rate
+        )
+        @test_opt target_modules = (DiffEqGPU,) DiffEqGPU._tsit5_err_scale(u, 1.0f-5, 1.0f-8)
+        @test_opt GPUTsit5IController()
+        @test_opt DiffEqGPU.build_adaptive_controller_cache(GPUTsit5IController(), Float32)
+    end
 end

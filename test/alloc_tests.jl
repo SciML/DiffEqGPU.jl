@@ -40,7 +40,37 @@ function vern_callback_step(alg, u0, dt, callbacks, ts, us, ::Val{adaptive}) whe
     return integrator.u
 end
 
+function tsit5_adaptive_step(alg, u0, p, dt, callbacks, ts, us)
+    integrator = DiffEqGPU.init(
+        alg, lorenz, false, u0, 0.0f0, 1.0f0, dt, p, 1.0f-8, 1.0f-5,
+        DiffEqGPU.diffeqgpunorm, nothing, callbacks, nothing
+    )
+    DiffEqGPU.step!(integrator, ts, us)
+    return integrator.u
+end
+
 @testset "Allocation Tests" begin
+    @testset "Tsit5 Float32 helpers and adaptive step do not allocate" begin
+        u = SVector(1.0f0, 0.0f0, 0.0f0)
+        rate = SVector(0.0f0, 10.0f0, 0.0f0)
+        p = SVector(10.0f0, 28.0f0, 8.0f0 / 3.0f0)
+        @test isempty(check_allocs(DiffEqGPU._tsit5_stage_state, typeof((u, 0.01f0, rate))))
+        @test isempty(
+            check_allocs(
+                DiffEqGPU._tsit5_lincomb,
+                typeof((0.1f0, rate, 0.2f0, rate, 0.3f0, rate, 0.4f0, rate, 0.5f0, rate, 0.6f0, rate))
+            )
+        )
+        @test isempty(check_allocs(DiffEqGPU._tsit5_err_scale, typeof((u, 1.0f-5, 1.0f-8))))
+        ts = Float32[]
+        us = typeof(u)[]
+        callbacks = CallbackSet(nothing)
+        for alg in (GPUTsit5(), GPUTsit5IController())
+            args = (alg, u, p, 0.01f0, callbacks, ts, us)
+            @test isempty(check_allocs(tsit5_adaptive_step, typeof(args)))
+        end
+    end
+
     @testset "Vern callback step does not allocate" begin
         callbacks = CallbackSet(
             DiffEqGPU.GPUContinuousCallback(ball_height, bounce_ball!),
