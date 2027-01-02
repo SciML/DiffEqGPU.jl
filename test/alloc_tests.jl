@@ -41,6 +41,12 @@ function vern_callback_step(alg, u0, dt, callbacks, ts, us, ::Val{adaptive}) whe
 end
 
 @testset "Allocation Tests" begin
+    @testset "Tsit5 Float32 stage update does not allocate" begin
+        u = SVector(1.0f0, 0.0f0, 0.0f0)
+        rate = SVector(0.0f0, 10.0f0, 0.0f0)
+        @test isempty(check_allocs(DiffEqGPU._tsit5_stage_state, typeof((u, 0.01f0, rate))))
+    end
+
     @testset "Vern callback step does not allocate" begin
         callbacks = CallbackSet(
             DiffEqGPU.GPUContinuousCallback(ball_height, bounce_ball!),

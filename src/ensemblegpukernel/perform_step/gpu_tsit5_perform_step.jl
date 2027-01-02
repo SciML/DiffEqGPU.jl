@@ -66,6 +66,15 @@ end
 
 #############################Adaptive Version#####################################
 
+# A single rounding in the Float32 state update keeps optional contraction in
+# the inlined AoS and SoA CPU kernels from perturbing the adaptive controller.
+@inline _tsit5_stage_state(u, dt, rate) = muladd(dt, rate, u)
+@inline function _tsit5_stage_state(
+        u::SArray{<:Tuple, Float32}, dt::Float32, rate::SArray{<:Tuple, Float32}
+    )
+    return fma.(dt, rate, u)
+end
+
 @muladd @inline function _trial_step!(integ::GPUAT5I{false, S, T}, ts, us) where {S, T}
     beta1, beta2, qmax, qmin, gamma, qoldinit,
         _ = build_adaptive_controller_cache(
@@ -101,17 +110,17 @@ end
         return false, false
     end
 
-    tmp = uprev + dt * a21 * k1
+    tmp = _tsit5_stage_state(uprev, dt * a21, k1)
     k2 = f(tmp, p, t + c1 * dt)
-    tmp = uprev + dt * (a31 * k1 + a32 * k2)
+    tmp = _tsit5_stage_state(uprev, dt, a31 * k1 + a32 * k2)
     k3 = f(tmp, p, t + c2 * dt)
-    tmp = uprev + dt * (a41 * k1 + a42 * k2 + a43 * k3)
+    tmp = _tsit5_stage_state(uprev, dt, a41 * k1 + a42 * k2 + a43 * k3)
     k4 = f(tmp, p, t + c3 * dt)
-    tmp = uprev + dt * (a51 * k1 + a52 * k2 + a53 * k3 + a54 * k4)
+    tmp = _tsit5_stage_state(uprev, dt, a51 * k1 + a52 * k2 + a53 * k3 + a54 * k4)
     k5 = f(tmp, p, t + c4 * dt)
-    tmp = uprev + dt * (a61 * k1 + a62 * k2 + a63 * k3 + a64 * k4 + a65 * k5)
+    tmp = _tsit5_stage_state(uprev, dt, a61 * k1 + a62 * k2 + a63 * k3 + a64 * k4 + a65 * k5)
     k6 = f(tmp, p, t + dt)
-    u = uprev + dt * (a71 * k1 + a72 * k2 + a73 * k3 + a74 * k4 + a75 * k5 + a76 * k6)
+    u = _tsit5_stage_state(uprev, dt, a71 * k1 + a72 * k2 + a73 * k3 + a74 * k4 + a75 * k5 + a76 * k6)
 
     # Accumulate stages 1-6 before evaluating k7 so dead stage registers can be
     # reused when interpolation is not needed.
